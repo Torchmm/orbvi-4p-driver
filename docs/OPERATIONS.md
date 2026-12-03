@@ -52,6 +52,16 @@ chmod +x board/build-board.sh scripts/prepare_board_release.sh \
 
 使用其他匹配镜像的 SDK 时通过 `HBN_ROOT=/absolute/path/to/x5-sdk` 指定，它必须包含上述 include/lib。主机接收程序不需要该 BSP。
 
+库的无版本名称和部分 SONAME 名称是符号链接，例如 `libcam.so -> libcam.so.1.1.0`。应在 Linux 上用 Git 获取源码并保留这些链接；从 Windows 或压缩包复制后，不能只检查文件名是否存在，还要检查真实文件格式：
+
+```bash
+ls -l board/vendor/x5/lib/libcam.so
+file -L board/vendor/x5/lib/libcam.so board/vendor/x5/lib/libvpf.so \
+  board/vendor/x5/lib/libhbmem.so board/vendor/x5/lib/libalog.so
+```
+
+file 应识别为 AArch64 的 ELF 64-bit 动态库。如果显示 ASCII text，而文件内容只是另一个库的名称，表示符号链接被保存成了普通文本。此时链接器会报 `file format not recognized; treating as linker script` 和 `syntax error`；应获取当前仓库中已修正的符号链接，不能仅修 libcam.so 而遗漏其他库的入口与 SONAME 链接。
+
 ### 2.3 工具链与目标 glibc
 
 当前脚本按板端 **glibc 2.35** 检查兼容性，带有 C23 strtol 重定向兼容头。编译器选择顺序是显式 `CXX`、系统 `aarch64-linux-gnu-g++-11`、系统 `aarch64-linux-gnu-g++`。
@@ -334,6 +344,7 @@ cp -a "$backup" "$base/service"
 | 现象 | 检查 |
 | --- | --- |
 | 执行构建脚本 Permission denied | 在工程根目录用 bash ./board/build-board.sh 执行，或 chmod u+x 后直接执行；先将 repo_dir 设为当前工程绝对路径 |
+| 链接 BSP 时 file format not recognized / syntax error | 用 file -L 检查 .so；若是仅含目标文件名的文本，拉取符号链接修复并核对所有库入口 |
 | ELF 无法运行 | AArch64、glibc、BSP/sensor 库及权限；先在板端执行 --help |
 | ADB 有设备但 ROS 找不到 USB | ADB 与 ff/58/35 是不同接口，检查 Gadget、数据桥和主机权限 |
 | USB2/480M | 检查线缆、接口和供电，确认 SuperSpeed 后再验收 |
