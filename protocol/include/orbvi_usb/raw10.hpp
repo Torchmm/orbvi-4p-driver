@@ -72,8 +72,8 @@ struct Raw10ValidationReport {
   Raw10Alignment detected_alignment = Raw10Alignment::not_applicable;
 };
 
-// Returns the number of active bytes in one row for a RAW10 format. RAW8 and
-// unknown formats are rejected; no API in this library silently discards two
+// Returns the number of active bytes in one row for a RAW10 format. RAW8, NV12
+// and unknown formats are rejected; no API in this library silently discards two
 // RAW10 bits.
 bool raw10_active_row_bytes(std::uint32_t width, PixelFormat format,
                             std::size_t& bytes, std::string& error);

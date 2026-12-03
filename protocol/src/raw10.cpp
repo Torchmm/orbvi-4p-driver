@@ -158,6 +158,9 @@ bool raw10_active_row_bytes(std::uint32_t width, PixelFormat format,
       }
       bytes = static_cast<std::size_t>(width / 4U) * 5U;
       break;
+    case PixelFormat::nv12:
+      error = "NV12 is not accepted by the RAW10 toolchain";
+      return false;
     case PixelFormat::raw8:
       error = "RAW8 is lossy and is not accepted by the RAW10 toolchain";
       return false;

@@ -12,6 +12,8 @@
 
 板卡不需要安装 ROS2。板端程序不能在 x86_64 电脑直接运行。本文标为“构建机”的命令在 Linux Bash 中执行，标为“板端 shell”的命令在 `adb shell` 中执行；不能直接把 Bash 命令粘贴到 Windows PowerShell。
 
+若使用 Jetson 作为机载接收电脑，其 ROS2 程序应按 [机载电脑手册](QUICKSTART_ZH.md)编译。本文的 board/build-board.sh 生成的是 X5 板端程序；即便在 Jetson 上构建，也仍需匹配 X5 的 BSP 和目标 glibc，而不是为 Jetson 编译接收节点。
+
 ## 2. 准备 Linux 构建环境
 
 ### 2.1 安装交叉编译工具
@@ -59,6 +61,15 @@ chmod +x board/build-board.sh scripts/prepare_board_release.sh \
 ## 3. 编译板端程序
 
 在构建机仓库根目录，根据环境选择一种方式。
+
+如果脚本直接执行时提示 `Permission denied`，先在实际工程根目录执行以下命令。通过 Bash 读取脚本不依赖脚本的可执行位，也避免 repo_dir 未设置时把产物目录指向根目录：
+
+```bash
+repo_dir="$PWD"
+BUILD_DIR="$repo_dir/.build-all/board" bash ./board/build-board.sh
+```
+
+上面编译命令是一整行，行尾不要再加反斜杠。也可先 `chmod u+x board/build-board.sh`，再用下面的直接执行方式。仓库已记录该脚本为 100755，压缩包解压或跨系统复制后应使用 `ls -l board/build-board.sh` 核对实际权限。
 
 方式 A：系统交叉工具链已与目标镜像兼容：
 
@@ -322,6 +333,7 @@ cp -a "$backup" "$base/service"
 
 | 现象 | 检查 |
 | --- | --- |
+| 执行构建脚本 Permission denied | 在工程根目录用 bash ./board/build-board.sh 执行，或 chmod u+x 后直接执行；先将 repo_dir 设为当前工程绝对路径 |
 | ELF 无法运行 | AArch64、glibc、BSP/sensor 库及权限；先在板端执行 --help |
 | ADB 有设备但 ROS 找不到 USB | ADB 与 ff/58/35 是不同接口，检查 Gadget、数据桥和主机权限 |
 | USB2/480M | 检查线缆、接口和供电，确认 SuperSpeed 后再验收 |

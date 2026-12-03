@@ -152,6 +152,21 @@ void test_alignment_and_padding_fail_closed() {
       usb::ImageOrientation::native, rejected, error));
 }
 
+void test_nv12_is_rejected_by_raw10_toolchain() {
+  std::size_t bytes = 123;
+  std::string error;
+  CHECK(!usb::raw10_active_row_bytes(4, usb::PixelFormat::nv12, bytes, error));
+  CHECK(bytes == 0);
+  CHECK(!error.empty());
+
+  usb::Raw10Image output;
+  CHECK(!usb::encode_raw10_samples(
+      std::vector<std::uint16_t>{0, 1, 2, 3}, 4, 1,
+      usb::PixelFormat::nv12, 0, usb::ColorFilter::unknown,
+      usb::ImageOrientation::native, output, error));
+  CHECK(!error.empty());
+}
+
 void test_lossless_rotation_and_cfa_phase() {
   const std::vector<std::uint16_t> samples{0, 1, 2, 3, 4, 5, 6, 1023};
   std::string error;
@@ -219,9 +234,15 @@ void test_lossless_rotation_and_cfa_phase() {
 }  // namespace
 
 int main() {
-  test_reversible_pack_and_crc();
-  test_alignment_and_padding_fail_closed();
-  test_lossless_rotation_and_cfa_phase();
-  std::cout << "PASS: reversible RAW10 conversion, validation, rotation and CFA\n";
+  try {
+    test_reversible_pack_and_crc();
+    test_alignment_and_padding_fail_closed();
+    test_nv12_is_rejected_by_raw10_toolchain();
+    test_lossless_rotation_and_cfa_phase();
+    std::cout << "PASS: reversible RAW10 conversion, validation, rotation and CFA\n";
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
   return 0;
 }
