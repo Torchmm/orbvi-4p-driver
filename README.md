@@ -53,6 +53,8 @@ ros2 launch orbvi_image_proc orbvi_nv12.launch.py
 BUILD_DIR="$PWD/.build-all/board" ./board/build-board.sh
 ```
 
+板端可统一自启动授时和 USB 常驻服务；开机保持 idle，仅在收到机载电脑 START 后采集和发送。启用命令见 [统一自启动步骤](docs/OPERATIONS.md)。
+
 板端依赖位于 `board/vendor/x5/`；主机运行不需要 X5 BSP。更多构建入口见 [工程结构](docs/PROJECT_LAYOUT.md)，部署与恢复见 [运维手册](docs/OPERATIONS.md)。
 
 ## 工程目录

@@ -1,0 +1,95 @@
+#!/bin/sh
+# Install/remove future boot opt-in. Never stop, start, or reconfigure live USB.
+set -eu
+base=${ORBVI_USB_BASE:-/userdata/orbvi-usb}
+service_dir=$base/service
+startup=${ORBVI_USB_STARTUP:-/userdata/startup.sh}
+stage=${ORBVI_USB_BOOT_STAGE:-$service_dir}
+source=$stage/orbvi-nv12-startup.sh
+previous_source=$service_dir/orbvi-nv12-startup.sh
+marker=$service_dir/nv12.autostart.enabled
+backup=$startup.pre-nv12
+fail() { echo "orbvi-nv12-autostart: $*" >&2; exit 1; }
+case "${1:-}" in
+enable)
+  # No shared files change during admission. In particular, preserve the old
+  # installed startup source until ownership of /userdata/startup.sh is checked.
+  payloads='orbvi-nv12-startup.sh orbvi-nv12-autostart-ctl orbvi-usb-service-ctl orbvi-usb-service-supervisor'
+  for payload in $payloads; do
+    [ -f "$stage/$payload" ] && [ -r "$stage/$payload" ] || fail "staged payload missing: $payload"
+    sh -n "$stage/$payload" || fail "invalid staged shell script: $payload"
+  done
+  release=$(cat "$service_dir/release.path")
+  case "$release" in "$base"/releases/*) ;; *) fail 'unrecognized service release path';; esac
+  [ -x "$release/orbvi-usb-service" ] && [ -x "$release/orbvi-usb-producer" ] || fail 'release binaries missing'
+  help=$("$release/orbvi-usb-service" --help 2>&1 || true)
+  for option in --producer-image-transport --producer-trigger-frequency-hz --producer-time-authority; do
+    printf '%s\n' "$help" | grep -q -- "$option" || fail "release does not support NV12/time options: $option"
+  done
+  [ ! -e "$service_dir/raw8.autostart.enabled" ] || fail 'RAW8 autostart is enabled; review and disable it first'
+  [ ! -L "$startup" ] || fail 'unrecognized startup symlink'
+  needs_backup=0
+  if [ -e "$startup" ] && ! cmp -s "$source" "$startup" &&
+     ! { [ -f "$previous_source" ] && cmp -s "$previous_source" "$startup"; }; then
+    # Comments, whitespace, and one exit 0 form a benign disabled hook. Any
+    # executable custom logic must be reviewed before replacing this entrypoint.
+    awk '
+      /^[[:space:]]*(#.*)?$/ { next }
+      /^[[:space:]]*exit[[:space:]]+0[[:space:]]*$/ { exits++; next }
+      { bad = 1 }
+      END { exit (bad || exits != 1) }
+    ' "$startup" || fail "refusing to overwrite unrecognized $startup"
+    if [ -e "$backup" ]; then
+      cmp -s "$startup" "$backup" || fail 'existing startup backup mismatch'
+    else
+      needs_backup=1
+    fi
+  fi
+  # Install the packaged time controller only if the board has none. The hook
+  # leaves vendor ntpd untouched and creates a persistent config only as needed.
+  if [ ! -e "$service_dir/orbvi-time-ctl" ] && [ -f "$stage/orbvi-time-ctl" ]; then
+    sh -n "$stage/orbvi-time-ctl" || fail 'invalid staged time controller'
+    payloads="$payloads orbvi-time-ctl"
+  fi
+
+  # Prepare complete files on their destination filesystems before committing
+  # with per-file atomic renames. Keep uploaded staged payloads unchanged.
+  prepared=$service_dir/.nv12-install.$$
+  mkdir "$prepared" || fail 'cannot create installation preparation directory'
+  cleanup() {
+    for payload in $payloads producer.image-transport producer.trigger-frequency-hz nv12.autostart.enabled; do
+      rm -f "$prepared/$payload"
+    done
+    rmdir "$prepared"
+    rm -f "$startup.tmp.$$" "$backup.tmp.$$"
+  }
+  trap cleanup EXIT
+  trap 'exit 1' HUP INT TERM
+  for payload in $payloads; do
+    cp "$stage/$payload" "$prepared/$payload"
+    chmod 0755 "$prepared/$payload"
+  done
+  printf 'nv12-bulk\n' >"$prepared/producer.image-transport"
+  printf '10\n' >"$prepared/producer.trigger-frequency-hz"
+  : >"$prepared/nv12.autostart.enabled"
+  cp "$source" "$startup.tmp.$$"
+  chmod 0755 "$startup.tmp.$$"
+  if [ "$needs_backup" -eq 1 ]; then
+    cp -p "$startup" "$backup.tmp.$$"
+    mv "$backup.tmp.$$" "$backup"
+  fi
+  for payload in $payloads producer.image-transport producer.trigger-frequency-hz; do
+    mv "$prepared/$payload" "$service_dir/$payload"
+  done
+  mv "$startup.tmp.$$" "$startup"
+  mv "$prepared/nv12.autostart.enabled" "$marker"
+  sync
+  echo 'NV12_AUTOSTART_ENABLED_boots_time_and_resident_IDLE_no_reboot_or_live_restart_performed'
+  ;;
+disable)
+  rm -f "$marker"
+  sync
+  echo 'NV12_AUTOSTART_DISABLED_future_boot_only_live_service_unchanged'
+  ;;
+*) fail 'usage: orbvi-nv12-autostart-ctl enable|disable';;
+esac

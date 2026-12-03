@@ -304,17 +304,57 @@ cat /sys/class/pps/pps1/assert
 
 start 允许 ntpd 校正系统时间，包括首次大幅校时。已有厂家 ntpd 应将 ORBVI_TIME_CONFIG 指向其真实配置并复用，不能另启竞争服务。status 仅检查进程，不等于外部时间锁定。有效 RMC、PPS 秒对应关系、设备别名和持久环境详见 [外部授时](EXTERNAL_TIME.md)与[控制器说明](../board/time_sync/README.md)。
 
-### 10.3 NV12 开机启动的现状
+### 10.3 统一开机启动：授时与空闲常驻服务
 
-首次部署先手动 start 验证。当前 `board_service_ctl.sh enable-autostart` 管理的是旧 RAW8 profile，不能用来安装 NV12 自启动。
+当前 NV12 方案采用 **开机启动服务、收到 START 后才采集**。USB 物理连接本身不触发相机或 IMU；机载 ROS2 接收器启用控制通道后发送 START/KEEPALIVE，正常退出发送 STOP，失联后由租约停止采集。
 
-NV12 开机集成应使用板卡镜像已确认的启动入口，在厂家 Gadget/ADB/x5-bulkd 就绪后调用：
+对于已确认由 `/etc/init.d/S99auto_startup` 调用 `/userdata/startup.sh` 的板卡，先完成第 9 节手动启动验证，再在 Jetson/构建机仓库根目录执行：
 
-```sh
-/userdata/orbvi-usb/service/orbvi-usb-service-ctl start
+```bash
+bash ./scripts/board_service_ctl.sh --serial "$serial" enable-nv12-autostart
+bash ./scripts/board_service_ctl.sh --serial "$serial" status
 ```
 
-它只启动空闲服务，采集仍由机载电脑 START 触发。若自管 ntpd，在启动流程中按授时说明先启动/复用控制器。仓库 userdata-startup.sh 同时含旧 RAW8 恢复逻辑，不能直接覆盖未知的 `/userdata/startup.sh`，也不能忽略遗留 RAW8 标记。当前未实现通用 NV12 开机安装器，冷启动的启动入口和就绪顺序需在实际镜像上集成验证。
+入口会上传启动脚本和管理工具，检查当前 release 支持 NV12/10Hz、备份原有无业务逻辑的启动文件，再安装开机入口。已有自定义启动逻辑或 RAW8 自启动时会拒绝覆盖，需先核对现场配置。原来的 enable-autostart/disable-autostart 仍用于 RAW8。
+
+此操作只设置后续开机行为，不重启板卡或当前采集服务。当前已部署的配套二进制可继续使用，不需要为自启动重新编译 C++。本板 ADB 仅支持 PTY，入口使用 `adb push` 上传脚本，再用普通 `adb shell` 调用，不使用 `-T` 或经 ADB 标准输入传送多行脚本。
+
+开机顺序如下：
+
+1. 厂家启动 USB Gadget、ADB、x5-bulkd；
+2. NV12 开机入口复用已运行的 ntpd；若没有 ntpd，则尝试通过 orbvi-time-ctl 配置/启动授时；
+3. 不等待 PPS/RMC 锁定；授时初始化失败时记录日志并继续板端时钟模式；
+4. 启动常驻服务，状态为 idle、Producer 为 stopped，等待机载电脑的 START。
+
+授时配置默认持久保存于 `/userdata/orbvi-usb/time/ntp.conf`，运行状态放在 `/run/orbvi-time`；已有 external-time.env 优先。不会修改已运行的厂家 ntpd，也不会启动第二个时钟写入进程。ntpd 运行不等于锁定，外部输入接入后仍须按授时手册验证 PPS、RMC 和时间来源。
+
+启用标记为 `service/nv12.autostart.enabled`，日志为 `logs/nv12-startup.log`。原入口保存在 `/userdata/startup.sh.pre-nv12`。检查新启动日志：
+
+```bash
+adb -s "$serial" shell tail -n 100 /userdata/orbvi-usb/logs/nv12-startup.log
+```
+
+验证冷启动时先记录 boot_id，再通过 Linux shell 重启板端；部分厂家 ADB 不实现 adb reboot：
+
+```bash
+adb -s "$serial" shell cat /proc/sys/kernel/random/boot_id
+adb -s "$serial" shell reboot
+sleep 3
+adb -s "$serial" wait-for-device
+sleep 10
+adb -s "$serial" shell cat /proc/sys/kernel/random/boot_id
+bash ./scripts/board_service_ctl.sh --serial "$serial" status
+```
+
+重启前后的 boot_id 应不同。确认 nv12_autostart=enabled、nv12-bulk、10Hz 和 idle，启动机载 ROS2 接收器后才应变为 streaming。不要只凭旧 PID 文件或旧日志判断重启成功。
+
+取消后续开机自启动：
+
+```bash
+bash ./scripts/board_service_ctl.sh --serial "$serial" disable-nv12-autostart
+```
+
+取消只影响后续启动；当前服务由 stop 命令另行管理。当前模式保持主机控制，机载配置应保留 `usb.control.enabled: true`。
 
 ## 11. 回滚版本
 

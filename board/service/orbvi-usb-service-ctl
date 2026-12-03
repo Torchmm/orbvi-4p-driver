@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-base=/userdata/orbvi-usb
+base=${ORBVI_USB_BASE:-/userdata/orbvi-usb}
 service_dir=$base/service
 state_dir=$base/service-state
 log_dir=$base/logs
@@ -25,7 +25,7 @@ service_pid_is_owned()
   [ -n "$pid" ] && [ -e "/proc/$pid/exe" ] || return 1
   actual=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
   case "$actual" in
-    /userdata/orbvi-usb/releases/*/orbvi-usb-service) return 0 ;;
+    "$base"/releases/*/orbvi-usb-service) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -113,6 +113,11 @@ status()
   echo "service=$(cat "$service_pid_file" 2>/dev/null || echo stopped)"
   echo "producer=$producer"
   echo "state=$(cat "$state_dir/state" 2>/dev/null || echo unknown)"
+  if [ -e "$service_dir/nv12.autostart.enabled" ]; then
+    echo 'nv12_autostart=enabled'
+  else
+    echo 'nv12_autostart=disabled'
+  fi
   echo "producer_socket_io_mode=$(cat "$service_dir/producer.socket-io-mode" 2>/dev/null || echo blocking)"
   echo "producer_thread_affinity_profile=$(cat "$service_dir/producer.thread-affinity-profile" 2>/dev/null || echo split8-tx1)"
   echo "producer_trigger_frequency_hz=$(cat "$service_dir/producer.trigger-frequency-hz" 2>/dev/null || echo 10)"

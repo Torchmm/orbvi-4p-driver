@@ -22,6 +22,8 @@ Commands:
   logs              show retained service and current Producer logs
   enable-autostart  install the validated RAW8 cold-boot hook (does not reboot)
   disable-autostart select legacy/r2 on the next reboot (no live disconnect)
+  enable-nv12-autostart  boot time + resident IDLE; host START owns NV12/IMU
+  disable-nv12-autostart disable future NV12 idle boot (no live stop)
 
 Options:
   --serial SERIAL       ADB serial; auto-select only when exactly one is ready
@@ -31,13 +33,14 @@ Options:
 
 deploy/start/stop/restart/enable/disable change board state. status/logs are
 read-only. enable/disable do not immediately change configfs or disconnect USB;
-the enabled hook performs the reviewed transactional profile switch at boot.
+RAW8 enable selects the reviewed profile switch at boot. NV12 enable reuses
+the manufacturer USB bridge and boots the resident service IDLE for host START.
 EOF
 }
 
 while (($#)); do
   case "$1" in
-    deploy|start|stop|restart|status|logs|enable-autostart|disable-autostart)
+    deploy|start|stop|restart|status|logs|enable-autostart|disable-autostart|enable-nv12-autostart|disable-nv12-autostart)
       [[ -z $command ]] || { echo "only one command is allowed" >&2; exit 2; }
       command=$1; shift ;;
     --serial) [[ $# -ge 2 ]] || exit 2; serial=$2; shift 2 ;;
@@ -102,6 +105,20 @@ case "$command" in
     ;;
   logs)
     "${adb_cmd[@]}" shell "'$remote_ctl' logs '$lines'"
+    ;;
+  enable-nv12-autostart)
+    boot_stage=/userdata/orbvi-usb/.nv12-autostart-stage
+    "${adb_cmd[@]}" shell "mkdir -p '$boot_stage'"
+    # Vendor adb supports its normal PTY shell; upload scripts rather than
+    # sending an stdin heredoc or asking for an unsupported shell -T mode.
+    for payload in orbvi-nv12-autostart-ctl orbvi-nv12-startup.sh orbvi-usb-service-supervisor orbvi-usb-service-ctl; do
+      "${adb_cmd[@]}" push "$root/board/service/$payload" "$boot_stage/"
+    done
+    "${adb_cmd[@]}" push "$root/board/time_sync/orbvi-time-ctl" "$boot_stage/"
+    "${adb_cmd[@]}" shell "ORBVI_USB_BOOT_STAGE='$boot_stage' sh '$boot_stage/orbvi-nv12-autostart-ctl' enable"
+    ;;
+  disable-nv12-autostart)
+    "${adb_cmd[@]}" shell "'/userdata/orbvi-usb/service/orbvi-nv12-autostart-ctl' disable"
     ;;
   enable-autostart)
     startup_source="$root/board/service/userdata-startup.sh"

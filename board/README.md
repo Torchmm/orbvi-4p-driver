@@ -24,6 +24,8 @@ NV12需要有效的ISP tuning，默认 `/usr/hobot/lib/sensor/sc132gs_tuning.jso
 
 工具链/BSP 准备、交叉编译、打包、ADB 首次安装/升级、启动检查与回滚见 [板端编译与部署详解](../docs/OPERATIONS.md)。
 
+统一自启动先复用/初始化授时，再启动空闲常驻服务。USB 连接本身不开始采集；只有机载电脑 START 指令会启动相机和 IMU，STOP 或租约超时停止。无有效外部授时继续使用板端时钟。
+
 ## 构建
 
 在具备AArch64交叉工具链的Linux构建机、仓库根目录执行：
