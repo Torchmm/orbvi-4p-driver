@@ -30,10 +30,10 @@ aarch64-linux-gnu-g++ -dumpmachine
 
 目标应为 `aarch64-linux-gnu`。编译器安装完成不代表与板卡 ABI 自动兼容，还需满足第 2.3 节。
 
-将工程复制到 Linux，例如 `$HOME/src/orbvi_usb-main`。保留 `board/`、`protocol/`、`scripts/` 的相对位置和 `board/vendor/x5/` 的完整内容，不要只复制 `board/src`。
+将工程复制到 Linux，例如 `$HOME/src/orbvi-4p-driver`。保留 `board/`、`protocol/`、`scripts/` 的相对位置和 `board/vendor/x5/` 的完整内容，不要只复制 `board/src`。
 
 ```bash
-repo_dir="$HOME/src/orbvi_usb-main"
+repo_dir="$HOME/src/orbvi-4p-driver"
 cd "$repo_dir"
 chmod +x board/build-board.sh scripts/prepare_board_release.sh \
   scripts/board_service_ctl.sh
