@@ -1,0 +1,204 @@
+#!/bin/sh
+# Bounded board-local trial of the direct FunctionFS IN Producer path.
+# It never changes ep0/configfs/UDC/startup and always returns to release.path.
+set -eu
+
+base=/userdata/orbvi-usb/direct-ep1-trial
+service_ctl=/userdata/orbvi-usb/service/orbvi-usb-service-ctl
+service_dir=/userdata/orbvi-usb/service
+state_dir=/userdata/orbvi-usb/service-state
+log_dir=/userdata/orbvi-usb/logs
+socket_path=/run/x5-usb-gadget/bulk.sock
+endpoint_path=/dev/usb-ffs/x5-data/ep1
+
+candidate_release=${1:-}
+timeout_seconds=${2:-180}
+
+usage()
+{
+  echo "Usage: $0 CANDIDATE_RELEASE_ABS_PATH TIMEOUT_SECONDS" >&2
+  exit 2
+}
+
+case "$candidate_release" in
+  /userdata/orbvi-usb/releases/*) ;;
+  *) usage ;;
+esac
+case "$timeout_seconds" in ''|*[!0-9]*) usage ;; esac
+[ "$timeout_seconds" -ge 60 ] && [ "$timeout_seconds" -le 600 ] || usage
+
+candidate_service=$candidate_release/orbvi-usb-service
+candidate_producer=$candidate_release/orbvi-usb-producer
+return_release=$(cat "$service_dir/release.path" 2>/dev/null || true)
+case "$return_release" in
+  /userdata/orbvi-usb/releases/*) ;;
+  *) echo "invalid return release pointer" >&2; exit 1 ;;
+esac
+
+mkdir -p "$base"
+umask 077
+if ! mkdir "$base/lock" 2>/dev/null; then
+  echo "another direct-ep1 trial owns $base/lock" >&2
+  exit 1
+fi
+exec >>"$base/watchdog.log" 2>&1
+echo "trial_start pid=$$ candidate_release=$candidate_release return_release=$return_release timeout_seconds=$timeout_seconds"
+
+state_file=$base/state
+finish_request=$base/finish.request
+candidate_log=$base/candidate-service.log
+watchdog_pid_file=$base/watchdog.pid
+candidate_pid_file=$base/candidate-service.pid
+candidate_pid=
+service_was_running=0
+rollback_started=0
+
+write_state()
+{
+  value=$1
+  printf '%s\n' "$value" >"$state_file.tmp"
+  mv "$state_file.tmp" "$state_file"
+}
+
+pid_exe_is()
+{
+  checked_pid=$1
+  checked_exe=$2
+  [ -n "$checked_pid" ] && [ -e "/proc/$checked_pid/exe" ] || return 1
+  actual_exe=$(readlink "/proc/$checked_pid/exe" 2>/dev/null || true)
+  [ "$actual_exe" = "$checked_exe" ]
+}
+
+service_is_running()
+{
+  [ -r "$state_dir/supervisor.pid" ] || return 1
+  checked_pid=$(cat "$state_dir/supervisor.pid" 2>/dev/null || true)
+  [ -n "$checked_pid" ] && [ -r "/proc/$checked_pid/cmdline" ] || return 1
+  tr '\000' ' ' <"/proc/$checked_pid/cmdline" |
+    grep -F '/userdata/orbvi-usb/service/orbvi-usb-service-supervisor' \
+      >/dev/null 2>&1
+}
+
+stop_candidate()
+{
+  [ -n "$candidate_pid" ] || return 0
+  if pid_exe_is "$candidate_pid" "$candidate_service"; then
+    kill -INT "$candidate_pid" 2>/dev/null || true
+    count=0
+    while pid_exe_is "$candidate_pid" "$candidate_service" &&
+          [ "$count" -lt 300 ]; do
+      sleep 0.1
+      count=$((count + 1))
+    done
+  fi
+  ! pid_exe_is "$candidate_pid" "$candidate_service"
+}
+
+rollback()
+{
+  reason=$1
+  [ "$rollback_started" -eq 0 ] || return 0
+  rollback_started=1
+  trap - EXIT HUP INT TERM
+  set +e
+  echo "rollback_begin reason=$reason"
+  write_state "ROLLING_BACK reason=$reason"
+
+  stop_ok=0
+  stop_candidate || stop_ok=$?
+  start_ok=0
+  if [ "$stop_ok" -eq 0 ] && [ "$service_was_running" -eq 1 ]; then
+    "$service_ctl" start >>"$base/return-service.log" 2>&1 || start_ok=$?
+  fi
+  if [ "$stop_ok" -eq 0 ] && [ "$start_ok" -eq 0 ]; then
+    write_state "RESTORED reason=$reason release=$return_release"
+    echo "rollback_complete reason=$reason"
+  else
+    write_state "RECOVERY_FAILED reason=$reason stop_rc=$stop_ok start_rc=$start_ok"
+    echo "rollback_failed reason=$reason stop_rc=$stop_ok start_rc=$start_ok"
+  fi
+  rm -f "$watchdog_pid_file" "$candidate_pid_file" "$finish_request"
+  rmdir "$base/lock" 2>/dev/null || true
+  return "$stop_ok"
+}
+
+trap 'rollback unexpected-exit' EXIT
+trap 'rollback signal; exit 1' HUP INT TERM
+printf '%s\n' "$$" >"$watchdog_pid_file"
+rm -f "$finish_request" "$candidate_pid_file" "$candidate_log" \
+  "$base/return-service.log"
+write_state PREFLIGHT
+
+[ -x "$candidate_service" ] || { echo "candidate service missing" >&2; exit 1; }
+[ -x "$candidate_producer" ] || { echo "candidate producer missing" >&2; exit 1; }
+[ -x "$return_release/orbvi-usb-service" ] || {
+  echo "return service missing" >&2; exit 1;
+}
+[ -x "$service_ctl" ] || { echo "service controller missing" >&2; exit 1; }
+[ -e "$endpoint_path" ] || { echo "FunctionFS IN endpoint missing" >&2; exit 1; }
+[ -S "$socket_path" ] || { echo "x5-bulkd control socket missing" >&2; exit 1; }
+[ "$(pidof x5-bulkd 2>/dev/null | wc -w)" -eq 1 ] || {
+  echo "expected exactly one vendor x5-bulkd" >&2; exit 1;
+}
+(cd "$candidate_release" && sha256sum -c SHA256SUMS)
+
+if service_is_running; then
+  service_was_running=1
+  "$service_ctl" stop >>"$base/return-service.log" 2>&1
+fi
+if pidof orbvi-usb-service orbvi-usb-producer orbvi-usb-transport-source \
+    >/dev/null 2>&1; then
+  echo "managed service/Producer did not stop cleanly" >&2
+  exit 1
+fi
+
+: >"$candidate_log"
+setsid "$candidate_service" \
+  --socket "$socket_path" \
+  --producer "$candidate_producer" \
+  --state-dir "$state_dir" \
+  --log-dir "$log_dir" \
+  --generation-file "$state_dir/producer.generation" \
+  --producer-socket-io-mode nonblocking \
+  --producer-thread-affinity-profile none \
+  --producer-data-endpoint "$endpoint_path" \
+  </dev/null >>"$candidate_log" 2>&1 &
+candidate_pid=$!
+printf '%s\n' "$candidate_pid" >"$candidate_pid_file"
+
+count=0
+while [ "$count" -lt 100 ]; do
+  current_state=$(cat "$state_dir/state" 2>/dev/null || true)
+  service_pid=$(cat "$state_dir/service.pid" 2>/dev/null || true)
+  if pid_exe_is "$candidate_pid" "$candidate_service" &&
+     [ "$service_pid" = "$candidate_pid" ] && [ "$current_state" = idle ]; then
+    break
+  fi
+  kill -0 "$candidate_pid" 2>/dev/null || break
+  sleep 0.1
+  count=$((count + 1))
+done
+if ! pid_exe_is "$candidate_pid" "$candidate_service" ||
+   [ "$(cat "$state_dir/state" 2>/dev/null || true)" != idle ]; then
+  echo "candidate service failed to become idle-ready" >&2
+  rollback candidate-start-failed
+  exit 1
+fi
+
+deadline=$(( $(date +%s) + timeout_seconds ))
+write_state "CANDIDATE_READY pid=$candidate_pid deadline=$deadline"
+echo "candidate_ready pid=$candidate_pid deadline=$deadline"
+while pid_exe_is "$candidate_pid" "$candidate_service"; do
+  if [ -e "$finish_request" ]; then
+    rollback finish-request
+    exit 0
+  fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    rollback timeout
+    exit 0
+  fi
+  sleep 1
+done
+
+rollback candidate-exited
+exit 1

@@ -1,0 +1,63 @@
+# ORBVI USB ROS2 bridge
+
+The bridge receives four-camera images and IMU over X5US Bulk, validates
+CRC/session/group identity, and publishes acquisition timestamps. RAW8 UVC
+remains an explicit compatibility transport. Default frame triggering on the
+board is 10 Hz. No geometric intrinsics/extrinsics or CameraInfo are loaded,
+published or embedded in messages.
+
+## NV12 startup and topics
+
+Build with `./host/build_ros.sh --test`, source `host/ros2_ws/install/setup.bash`,
+and run:
+
+```sh
+ros2 launch orbvi_image_proc orbvi_nv12.launch.py
+```
+
+The board service must select `--producer-image-transport nv12-bulk` and have
+valid ISP tuning. This source change does not deploy or alter an installed board.
+
+The default NV12 profile publishes only these product topics:
+
+- `/orbvi/image_group`: one complete four-camera NV12 group per DDS sample, best_effort;
+- `/orbvi/imu0`: IMU samples, reliable;
+- `/orbvi/diagnostics`: transport, queues, stream and timestamp status at 1 Hz.
+
+Each ImageFrame carries a header, camera ID, dimensions, encoding, plane strides
+and complete Y+UV pixel bytes. The common group header provides the selected
+capture time; per-camera raw/mapped capture times are also retained. No video
+compression or decompression is involved. Direct Y views avoid pixel copies;
+RGB conversion cost must be measured on the actual onboard computer.
+
+Separate image publishers are not created when `cameras.publish_individual`
+is false. Optional preview conversion can be enabled with
+`publish_derived_images:=true` on the NV12 launch; it provides mono8/bgr8 topics
+without CameraInfo. The legacy FourCameraGroup message also has no CameraInfo.
+
+CameraInfo removal and per-frame headers change the ROS2 message schema.
+Rebuild orbvi_usb_msgs, the bridge and all downstream subscribers together.
+The board USB wire layout is unchanged.
+
+## Time selection
+
+The default `device_or_board` policy uses external PPS/RMC-disciplined board
+CLOCK_REALTIME when locked and local board CLOCK_REALTIME otherwise. It maps
+original camera/IMU acquisition timestamps rather than using PC receive time.
+Local time is marked as not externally trusted UTC. Missing external reference
+does not stop publication. Mapping startup/relearning or invalid/stale mapping
+can reject samples; old generations cannot enter the new timeline.
+
+`require_device_sync` explicitly enables external-only strict publication.
+`auto_device_or_host` and `legacy_monotonic_map` remain compatibility/replay
+policies. Device policies reject simulation time. See
+[external time](../../../../docs/EXTERNAL_TIME.md).
+
+## Verification
+
+Portable checks are in `host/tests/native/`. ROS message serialization, replay
+and topic tests require Linux/ROS2. Real ISP timestamp identity, RGB conversion
+latency and sustained USB/DDS performance require hardware acceptance.
+
+See [NV12 transport](../../../../docs/nv12-transport.md) for wire layout,
+launch options and read-only Y view lifetime.

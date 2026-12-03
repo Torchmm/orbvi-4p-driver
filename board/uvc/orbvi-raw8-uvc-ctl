@@ -1,0 +1,108 @@
+#!/bin/sh
+set -eu
+
+base=/userdata/orbvi-usb
+state=$base/uvc-state
+logs=$base/logs
+supervisor=$base/service/orbvi-raw8-uvc-supervisor
+supervisor_pid=$state/supervisor.pid
+daemon_pid=$state/daemon.pid
+stop_request=$state/stop.request
+profile=/sys/kernel/config/usb_gadget/x5-vision/functions/uvc.fisheye/streaming/uncompressed/r8/2560x1089
+
+pid_is()
+{
+  pid=$1
+  expected=$2
+  [ -n "$pid" ] && [ -e "/proc/$pid/exe" ] || return 1
+  [ "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" = "$expected" ]
+}
+
+supervisor_running()
+{
+  [ -r "$supervisor_pid" ] || return 1
+  pid=$(cat "$supervisor_pid" 2>/dev/null || true)
+  [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] || return 1
+  tr '\000' ' ' <"/proc/$pid/cmdline" | grep -F "$supervisor" >/dev/null 2>&1
+}
+
+start()
+{
+  mkdir -p "$state" "$logs"
+  supervisor_running && { echo "RAW8 UVC already running"; return 0; }
+  [ -d "$profile" ] || {
+    echo "refusing start: RAW8 UVC configfs profile is absent" >&2
+    return 1
+  }
+  if pidof uvc-gadget >/dev/null 2>&1; then
+    echo "refusing start: vendor uvc-gadget still owns the UVC function" >&2
+    return 1
+  fi
+  rm -f "$stop_request"
+  setsid "$supervisor" </dev/null >/dev/null 2>&1 &
+  launcher=$!
+  count=0
+  while [ "$count" -lt 50 ]; do
+    if supervisor_running && [ -r "$daemon_pid" ]; then
+      pid=$(cat "$daemon_pid" 2>/dev/null || true)
+      release=$(cat "$base/service/release.path")
+      if pid_is "$pid" "$release/orbvi-raw8-uvc-gadget"; then
+        echo "STARTED supervisor=$(cat "$supervisor_pid") daemon=$pid"
+        return 0
+      fi
+    fi
+    kill -0 "$launcher" 2>/dev/null || break
+    sleep 0.1
+    count=$((count + 1))
+  done
+  echo "RAW8 UVC failed to start; see $logs/raw8-uvc.log" >&2
+  return 1
+}
+
+stop()
+{
+  mkdir -p "$state"
+  : >"$stop_request"
+  if [ -r "$daemon_pid" ]; then
+    pid=$(cat "$daemon_pid" 2>/dev/null || true)
+    release=$(cat "$base/service/release.path" 2>/dev/null || true)
+    if pid_is "$pid" "$release/orbvi-raw8-uvc-gadget"; then
+      kill -INT "$pid" 2>/dev/null || true
+    fi
+  fi
+  count=0
+  while supervisor_running && [ "$count" -lt 200 ]; do
+    sleep 0.1
+    count=$((count + 1))
+  done
+  supervisor_running && {
+    echo "RAW8 UVC supervisor did not stop within 20 seconds" >&2
+    return 1
+  }
+  echo STOPPED
+}
+
+status()
+{
+  release=$(cat "$base/service/release.path" 2>/dev/null || true)
+  daemon=stopped
+  if [ -r "$daemon_pid" ]; then
+    pid=$(cat "$daemon_pid" 2>/dev/null || true)
+    if pid_is "$pid" "$release/orbvi-raw8-uvc-gadget"; then daemon=$pid; fi
+  fi
+  echo "supervisor=$(cat "$supervisor_pid" 2>/dev/null || echo stopped)"
+  echo "daemon=$daemon"
+  echo "profile=$([ -d "$profile" ] && echo present || echo absent)"
+  echo "vendor_uvc_gadget=$(pidof uvc-gadget 2>/dev/null || echo stopped)"
+  echo "udc=$(cat /sys/class/udc/35100000.usb/state 2>/dev/null || echo unknown)/$(cat /sys/class/udc/35100000.usb/current_speed 2>/dev/null || echo unknown)"
+  supervisor_running
+}
+
+case "${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) status ;;
+  logs) tail -n "${2:-100}" "$logs/raw8-uvc.log" 2>/dev/null || true ;;
+  *) echo "Usage: $0 {start|stop|restart|status|logs [N]}" >&2; exit 2 ;;
+esac

@@ -1,0 +1,152 @@
+#!/bin/sh
+set -eu
+
+base=/userdata/orbvi-usb
+service_dir=$base/service
+state_dir=$base/service-state
+log_dir=$base/logs
+supervisor=$service_dir/orbvi-usb-service-supervisor
+supervisor_pid_file=$state_dir/supervisor.pid
+service_pid_file=$state_dir/service.pid
+stop_request=$state_dir/stop.request
+
+pid_is()
+{
+  pid=$1
+  expected=$2
+  [ -n "$pid" ] && [ -e "/proc/$pid/exe" ] || return 1
+  actual=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+  [ "$actual" = "$expected" ]
+}
+
+service_pid_is_owned()
+{
+  pid=$1
+  [ -n "$pid" ] && [ -e "/proc/$pid/exe" ] || return 1
+  actual=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+  case "$actual" in
+    /userdata/orbvi-usb/releases/*/orbvi-usb-service) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+supervisor_running()
+{
+  [ -r "$supervisor_pid_file" ] || return 1
+  pid=$(cat "$supervisor_pid_file" 2>/dev/null || true)
+  [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] || return 1
+  tr '\000' ' ' <"/proc/$pid/cmdline" | grep -F "$supervisor" >/dev/null 2>&1
+}
+
+start()
+{
+  mkdir -p "$state_dir" "$log_dir"
+  if supervisor_running; then
+    echo "orbvi-usb-service already running supervisor=$(cat "$supervisor_pid_file")"
+    return 0
+  fi
+  if pidof orbvi-usb-producer orbvi-usb-transport-source >/dev/null 2>&1; then
+    echo "refusing start: an unowned Producer/source is active" >&2
+    return 1
+  fi
+  rm -f "$stop_request"
+  setsid "$supervisor" </dev/null >/dev/null 2>&1 &
+  launcher=$!
+  count=0
+  while [ "$count" -lt 50 ]; do
+    if supervisor_running && [ -r "$service_pid_file" ]; then
+      service_pid=$(cat "$service_pid_file" 2>/dev/null || true)
+      release=$(cat "$service_dir/release.path")
+      if pid_is "$service_pid" "$release/orbvi-usb-service"; then
+        echo "STARTED supervisor=$(cat "$supervisor_pid_file") service=$service_pid"
+        echo "state=$(cat "$state_dir/state" 2>/dev/null || echo starting)"
+        return 0
+      fi
+    fi
+    kill -0 "$launcher" 2>/dev/null || break
+    sleep 0.1
+    count=$((count + 1))
+  done
+  echo "resident service failed to become ready; see $log_dir/service.log" >&2
+  return 1
+}
+
+stop()
+{
+  mkdir -p "$state_dir"
+  : >"$stop_request"
+  if [ -r "$service_pid_file" ]; then
+    service_pid=$(cat "$service_pid_file" 2>/dev/null || true)
+    # The release pointer may already name the next immutable release during
+    # an upgrade.  Accept only a service executable under our own release
+    # tree, but do not require it to equal that new pointer.
+    if service_pid_is_owned "$service_pid"; then
+      kill -INT "$service_pid"
+    fi
+  fi
+  count=0
+  while supervisor_running && [ "$count" -lt 200 ]; do
+    sleep 0.1
+    count=$((count + 1))
+  done
+  if supervisor_running; then
+    supervisor_pid=$(cat "$supervisor_pid_file")
+    echo "supervisor did not stop within 20 seconds: $supervisor_pid" >&2
+    return 1
+  fi
+  echo "STOPPED"
+}
+
+status()
+{
+  producer=stopped
+  if [ -r "$state_dir/producer.pid" ]; then
+    producer_pid=$(cat "$state_dir/producer.pid" 2>/dev/null || true)
+    release=$(cat "$service_dir/release.path" 2>/dev/null || true)
+    if pid_is "$producer_pid" "$release/orbvi-usb-producer"; then
+      producer=$producer_pid
+    fi
+  fi
+  release=$(cat "$service_dir/release.path" 2>/dev/null || echo missing)
+  echo "release=$release"
+  echo "supervisor=$(cat "$supervisor_pid_file" 2>/dev/null || echo stopped)"
+  echo "service=$(cat "$service_pid_file" 2>/dev/null || echo stopped)"
+  echo "producer=$producer"
+  echo "state=$(cat "$state_dir/state" 2>/dev/null || echo unknown)"
+  echo "producer_socket_io_mode=$(cat "$service_dir/producer.socket-io-mode" 2>/dev/null || echo blocking)"
+  echo "producer_thread_affinity_profile=$(cat "$service_dir/producer.thread-affinity-profile" 2>/dev/null || echo split8-tx1)"
+  echo "producer_trigger_frequency_hz=$(cat "$service_dir/producer.trigger-frequency-hz" 2>/dev/null || echo 10)"
+  echo "producer_image_transport=$(cat "$service_dir/producer.image-transport" 2>/dev/null || echo x5us-bulk)"
+  echo "producer_raw8_uvc_socket=$(cat "$service_dir/producer.raw8-uvc-socket" 2>/dev/null || echo /run/x5-usb-gadget/raw8.sock)"
+  echo "producer_read_exposure=$(cat "$service_dir/producer.read-exposure" 2>/dev/null || echo 0)"
+  echo "producer_time_authority=$(cat "$service_dir/producer.time-authority" 2>/dev/null || echo external-pps-uart)"
+  echo "producer_time_capture_uncertainty_ns=$(cat "$service_dir/producer.time-capture-uncertainty-ns" 2>/dev/null || echo 1000000)"
+  echo "x5_bulkd=$(pidof x5-bulkd 2>/dev/null || echo stopped)"
+  echo "adbd=$(pidof adbd 2>/dev/null || echo stopped)"
+  echo "uvc_gadget=$(pidof uvc-gadget 2>/dev/null || echo stopped)"
+  echo "udc=$(cat /sys/class/udc/35100000.usb/state 2>/dev/null || echo unknown)/$(cat /sys/class/udc/35100000.usb/current_speed 2>/dev/null || echo unknown)"
+  if supervisor_running; then return 0; fi
+  return 3
+}
+
+logs()
+{
+  lines=${1:-100}
+  case "$lines" in ''|*[!0-9]*) echo "lines must be numeric" >&2; exit 2 ;; esac
+  echo "=== service ==="
+  tail -n "$lines" "$log_dir/service.log" 2>/dev/null || true
+  current=$(cat "$state_dir/current.log" 2>/dev/null || true)
+  if [ -n "$current" ]; then
+    echo "=== producer: $current ==="
+    tail -n "$lines" "$current" 2>/dev/null || true
+  fi
+}
+
+case "${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) status ;;
+  logs) logs "${2:-100}" ;;
+  *) echo "Usage: $0 {start|stop|restart|status|logs [N]}" >&2; exit 2 ;;
+esac

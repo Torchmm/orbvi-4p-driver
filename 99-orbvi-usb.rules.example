@@ -1,0 +1,7 @@
+# Optional host permission rule. Review before installing.
+# Installation changes system policy and was intentionally NOT performed by Codex.
+# Linux permissions apply to the whole composite USB device node, not only the
+# receive-only ff/58/35 interface; members can issue control/OUT operations with
+# other software. Use only after accepting that wider permission boundary.
+SUBSYSTEM=="usb", ATTR{idVendor}=="3652", ATTR{idProduct}=="1055", GROUP="plugdev", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="3652", ATTR{idProduct}=="1056", GROUP="plugdev", MODE="0660", TAG+="uaccess"

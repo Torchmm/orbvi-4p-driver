@@ -1,0 +1,37 @@
+orbvi_time_sync:
+  ros__parameters:
+    mapping.target_domain: 8          # GNSS_UTC
+    mapping.require_absolute: true
+    mapping.window_size: 128
+    mapping.minimum_lock_samples: 8
+    mapping.maximum_absolute_drift_ppm: 2000.0
+    mapping.lock_p95_residual_ns: 1000000
+    mapping.outlier_residual_ns: 10000000
+    mapping.holdover_after_ns: 2000000000
+    mapping.invalid_after_ns: 30000000000
+    mapping.observation_topic: /orbvi/clock_sync/observation
+    mapping.model_topic: /orbvi/clock_sync/model
+
+    orbvi.input_stamp_mode: r2_diagnostic_inverse
+    orbvi.source_id: orbvi
+    orbvi.source_domain: 4            # Legacy fallback for both streams
+    orbvi.camera_source_domain: 4     # Set 12 only with a RAW clock model
+    orbvi.imu_source_domain: 4        # BOARD_MONOTONIC
+    orbvi.diagnostics_topic: /orbvi/diagnostics
+    orbvi.input_image_topics:
+      - /orbvi/cam0/image_raw
+      - /orbvi/cam1/image_raw
+      - /orbvi/cam2/image_raw
+      - /orbvi/cam3/image_raw
+    orbvi.output_image_topics:
+      - /orbvi/time_sync/cam0/image_raw
+      - /orbvi/time_sync/cam1/image_raw
+      - /orbvi/time_sync/cam2/image_raw
+      - /orbvi/time_sync/cam3/image_raw
+    orbvi.input_imu_topic: /orbvi/imu0
+    orbvi.output_imu_topic: /orbvi/time_sync/imu0
+
+
+    diagnostics.output_topic: /orbvi/time_sync/diagnostics
+    diagnostics.period_ms: 1000
+    qos.sensor_depth: 5

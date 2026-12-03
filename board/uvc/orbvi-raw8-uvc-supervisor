@@ -1,0 +1,48 @@
+#!/bin/sh
+set -u
+
+base=/userdata/orbvi-usb
+state=$base/uvc-state
+logs=$base/logs
+release=$(cat "$base/service/release.path" 2>/dev/null || true)
+daemon=$release/orbvi-raw8-uvc-gadget
+log=$logs/raw8-uvc.log
+stop_request=$state/stop.request
+
+mkdir -p "$state" "$logs" || exit 1
+[ -x "$daemon" ] || {
+  echo "missing RAW8 UVC daemon: $daemon" >>"$log"
+  exit 1
+}
+printf '%s\n' "$$" >"$state/supervisor.pid" || exit 1
+
+child=
+stop_child()
+{
+  [ -n "$child" ] || return 0
+  kill -INT "$child" 2>/dev/null || true
+}
+trap 'stop_child' INT TERM HUP
+
+restart_count=0
+while [ ! -e "$stop_request" ]; do
+  started=$(date +%s)
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) starting $daemon" >>"$log"
+  "$daemon" --socket /run/x5-usb-gadget/raw8.sock --queue-frames 8 \
+    x5-vision/functions/uvc.fisheye >>"$log" 2>&1 &
+  child=$!
+  printf '%s\n' "$child" >"$state/daemon.pid"
+  wait "$child"
+  rc=$?
+  child=
+  rm -f "$state/daemon.pid"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) daemon exit=$rc" >>"$log"
+  [ ! -e "$stop_request" ] || break
+  restart_count=$((restart_count + 1))
+  printf '%s\n' "$restart_count" >"$state/restart-count"
+  now=$(date +%s)
+  runtime=$((now - started))
+  if [ "$runtime" -lt 10 ]; then sleep 2; else sleep 1; fi
+done
+rm -f "$state/daemon.pid" "$state/supervisor.pid"
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) supervisor stopped" >>"$log"

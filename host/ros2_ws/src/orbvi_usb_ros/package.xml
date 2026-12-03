@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>orbvi_usb_ros</name>
+  <version>0.1.0</version>
+  <description>Strict X5US v2 receive-only ROS 2 bridge for ORBVI 4P RAW and IMU data.</description>
+  <maintainer email="maintainer@example.invalid">ORBVI USB integration maintainer</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>diagnostic_msgs</depend>
+  <depend>libusb-1.0</depend>
+  <depend>orbvi_usb_msgs</depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_components</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
+
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

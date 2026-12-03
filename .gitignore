@@ -1,0 +1,59 @@
+# CMake and aggregate builds
+/build/
+/.build*/
+**/.build*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
+
+# ROS 2 / colcon outputs
+/ros2_ws/build/
+/ros2_ws/install/
+/ros2_ws/log/
+/host/ros2_ws/build/
+/host/ros2_ws/install/
+/host/ros2_ws/log/
+/log/
+/.ros-build*/
+/.ros-install*/
+/.ros-log*/
+
+# Generated deployment bundles and binaries
+/dist/
+/releases/
+/board/dist/
+/board/bridge/dist/
+
+# Captures, generated images and runtime evidence
+/artifacts/*
+!/artifacts/README.md
+*.x5us
+*.raw
+*.raw10p
+*.log
+*.pid
+
+# Python/editor noise
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.vscode/
+.idea/
+*~
+*.swp
+
+# Coverage and sanitizer output
+coverage/
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+
+/build-native-nv12/
+/build-native-external-time/
+/build-native-ntpd/
+/build-native-time/

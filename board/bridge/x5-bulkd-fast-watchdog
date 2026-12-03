@@ -1,0 +1,317 @@
+#!/bin/sh
+# Bounded, board-local A/B trial runner for x5-bulkd-fast.
+#
+# This script intentionally always restores the captured vendor daemon.  It is
+# designed to survive an ADB disconnect caused by FunctionFS re-enumeration.
+set -eu
+
+base=/userdata/orbvi-usb/bridge-trial
+service_ctl=/userdata/orbvi-usb/service/orbvi-usb-service-ctl
+service_state=/userdata/orbvi-usb/service-state
+vendor=/app/platform_samples/sample_usb/gadget/x5_uvc_bulk/x5-bulkd
+mount_path=/dev/usb-ffs/x5-data
+socket_path=/run/x5-usb-gadget/bulk.sock
+ready_path=/run/x5-usb-gadget/bulk.ready
+
+candidate=${1:-}
+expected_sha256=${2:-}
+timeout_seconds=${3:-180}
+
+usage()
+{
+  echo "Usage: $0 CANDIDATE_ABS_PATH EXPECTED_SHA256 TIMEOUT_SECONDS" >&2
+  exit 2
+}
+
+case "$candidate" in
+  /userdata/orbvi-usb/bridge-candidates/*/x5-bulkd-fast) ;;
+  *) usage ;;
+esac
+case "$expected_sha256" in
+  *[!0-9a-f]*|'') usage ;;
+  *) ;;
+esac
+[ "${#expected_sha256}" -eq 64 ] || usage
+case "$timeout_seconds" in
+  ''|*[!0-9]*) usage ;;
+esac
+[ "$timeout_seconds" -ge 30 ] && [ "$timeout_seconds" -le 600 ] || usage
+
+mkdir -p "$base"
+umask 077
+if ! mkdir "$base/lock" 2>/dev/null; then
+  echo "another bridge trial owns $base/lock" >&2
+  exit 1
+fi
+exec >>"$base/watchdog.log" 2>&1
+echo "watchdog_start pid=$$ candidate=$candidate timeout_seconds=$timeout_seconds"
+
+state_file=$base/state
+watchdog_pid_file=$base/watchdog.pid
+candidate_pid_file=$base/candidate.pid
+vendor_restore_pid_file=$base/vendor-restore.pid
+finish_request=$base/finish.request
+candidate_log=$base/candidate.log
+vendor_restore_log=$base/vendor-restore.log
+evidence_file=$base/preflight.txt
+
+write_state()
+{
+  value=$1
+  printf '%s\n' "$value" >"$state_file.tmp"
+  mv "$state_file.tmp" "$state_file"
+}
+
+pid_exe_is()
+{
+  checked_pid=$1
+  checked_exe=$2
+  [ -n "$checked_pid" ] && [ -e "/proc/$checked_pid/exe" ] || return 1
+  actual_exe=$(readlink "/proc/$checked_pid/exe" 2>/dev/null || true)
+  [ "$actual_exe" = "$checked_exe" ]
+}
+
+service_was_running=0
+vendor_stopped=0
+vendor_pid=
+candidate_pid=
+rollback_started=0
+
+service_is_running()
+{
+  [ -r "$service_state/supervisor.pid" ] || return 1
+  checked_pid=$(cat "$service_state/supervisor.pid" 2>/dev/null || true)
+  [ -n "$checked_pid" ] && [ -r "/proc/$checked_pid/cmdline" ] || return 1
+  tr '\000' ' ' <"/proc/$checked_pid/cmdline" |
+    grep -F '/userdata/orbvi-usb/service/orbvi-usb-service-supervisor' \
+      >/dev/null 2>&1
+}
+
+wait_dead()
+{
+  checked_pid=$1
+  checked_exe=$2
+  count=0
+  while pid_exe_is "$checked_pid" "$checked_exe" && [ "$count" -lt 100 ]; do
+    sleep 0.1
+    count=$((count + 1))
+  done
+  ! pid_exe_is "$checked_pid" "$checked_exe"
+}
+
+vendor_is_ready()
+{
+  for checked_pid in $(pidof x5-bulkd 2>/dev/null || true); do
+    if pid_exe_is "$checked_pid" "$vendor" && [ -e "$ready_path" ] &&
+       [ -S "$socket_path" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+stop_candidate()
+{
+  [ -n "$candidate_pid" ] || return 0
+  if pid_exe_is "$candidate_pid" "$candidate"; then
+    kill -TERM "$candidate_pid" 2>/dev/null || true
+    if ! wait_dead "$candidate_pid" "$candidate"; then
+      # The vendor daemon is already down here.  A stuck experiment must not
+      # prevent the board-local watchdog from restoring the production path.
+      kill -KILL "$candidate_pid" 2>/dev/null || true
+      wait_dead "$candidate_pid" "$candidate" || true
+    fi
+  fi
+}
+
+restore_vendor()
+{
+  rm -f "$ready_path" "$socket_path"
+  : >"$vendor_restore_log"
+  setsid "$vendor" \
+    --mount "$mount_path" \
+    --socket "$socket_path" \
+    --ready "$ready_path" \
+    </dev/null >>"$vendor_restore_log" 2>&1 &
+  restored_pid=$!
+  printf '%s\n' "$restored_pid" >"$vendor_restore_pid_file"
+  count=0
+  while [ "$count" -lt 150 ]; do
+    if pid_exe_is "$restored_pid" "$vendor" && [ -e "$ready_path" ] &&
+       [ -S "$socket_path" ]; then
+      return 0
+    fi
+    kill -0 "$restored_pid" 2>/dev/null || break
+    sleep 0.1
+    count=$((count + 1))
+  done
+  return 1
+}
+
+rollback()
+{
+  reason=$1
+  [ "$rollback_started" -eq 0 ] || return 0
+  rollback_started=1
+  trap - EXIT HUP INT TERM
+  set +e
+  echo "rollback_begin reason=$reason"
+  write_state "ROLLING_BACK reason=$reason"
+
+  # Close the client before removing the endpoint owner.  This is idempotent
+  # and remains local even if ADB is currently disconnected.
+  if service_is_running; then
+    "$service_ctl" stop >>"$base/service-stop.log" 2>&1
+  fi
+  stop_candidate
+
+  restore_ok=1
+  if [ "$vendor_stopped" -eq 1 ] ||
+     { [ -n "$vendor_pid" ] && ! pid_exe_is "$vendor_pid" "$vendor"; }; then
+    if vendor_is_ready || restore_vendor; then
+      restore_ok=0
+      vendor_stopped=0
+    fi
+  else
+    restore_ok=0
+  fi
+
+  service_ok=0
+  if [ "$service_was_running" -eq 1 ] && [ "$restore_ok" -eq 0 ]; then
+    "$service_ctl" start >>"$base/service-start.log" 2>&1 || service_ok=$?
+  fi
+
+  if [ "$restore_ok" -eq 0 ] && [ "$service_ok" -eq 0 ]; then
+    write_state "RESTORED reason=$reason"
+    echo "rollback_complete reason=$reason"
+  else
+    write_state "RECOVERY_FAILED reason=$reason vendor_rc=$restore_ok service_rc=$service_ok"
+    echo "rollback_failed reason=$reason vendor_rc=$restore_ok service_rc=$service_ok"
+  fi
+  rm -f "$watchdog_pid_file" "$candidate_pid_file" "$finish_request"
+  rmdir "$base/lock" 2>/dev/null || true
+  return "$restore_ok"
+}
+
+trap 'rollback unexpected-exit' EXIT
+trap 'rollback signal; exit 1' HUP INT TERM
+printf '%s\n' "$$" >"$watchdog_pid_file"
+rm -f "$candidate_pid_file" "$vendor_restore_pid_file" "$finish_request" \
+  "$candidate_log" "$vendor_restore_log" "$base/service-stop.log" \
+  "$base/service-start.log"
+write_state PREFLIGHT
+
+[ -x "$candidate" ] || { echo "candidate is not executable" >&2; exit 1; }
+[ -x "$vendor" ] || { echo "vendor daemon is not executable" >&2; exit 1; }
+[ -x "$service_ctl" ] || { echo "service controller is unavailable" >&2; exit 1; }
+[ -d "$mount_path" ] || { echo "FunctionFS mount is unavailable" >&2; exit 1; }
+
+actual_sha256=$(sha256sum "$candidate" | awk '{print $1}')
+[ "$actual_sha256" = "$expected_sha256" ] || {
+  echo "candidate SHA256 mismatch" >&2
+  exit 1
+}
+
+set -- $(pidof x5-bulkd 2>/dev/null || true)
+[ "$#" -eq 1 ] || {
+  echo "expected exactly one vendor x5-bulkd, found $#" >&2
+  exit 1
+}
+vendor_pid=$1
+pid_exe_is "$vendor_pid" "$vendor" || {
+  echo "vendor PID does not own the expected executable" >&2
+  exit 1
+}
+vendor_sha256=$(sha256sum "$vendor" | awk '{print $1}')
+vendor_cmdline=$(tr '\000' ' ' <"/proc/$vendor_pid/cmdline")
+expected_vendor_cmdline="$vendor --mount $mount_path --socket $socket_path --ready $ready_path "
+[ "$vendor_cmdline" = "$expected_vendor_cmdline" ] || {
+  echo "vendor command line differs from the reviewed restore command" >&2
+  exit 1
+}
+
+{
+  echo "watchdog_pid=$$"
+  echo "candidate=$candidate"
+  echo "candidate_sha256=$actual_sha256"
+  echo "vendor_pid=$vendor_pid"
+  echo "vendor=$vendor"
+  echo "vendor_sha256=$vendor_sha256"
+  echo "vendor_cmdline=$vendor_cmdline"
+  echo "timeout_seconds=$timeout_seconds"
+  echo "adbd=$(pidof adbd 2>/dev/null || echo stopped)"
+  echo "uvc_gadget=$(pidof uvc-gadget 2>/dev/null || echo stopped)"
+  echo "udc=$(cat /sys/class/udc/35100000.usb/state 2>/dev/null || echo unknown)/$(cat /sys/class/udc/35100000.usb/current_speed 2>/dev/null || echo unknown)"
+} >"$evidence_file"
+
+if service_is_running; then
+  service_was_running=1
+  "$service_ctl" stop >>"$base/service-stop.log" 2>&1
+fi
+if pidof orbvi-usb-producer orbvi-usb-transport-source >/dev/null 2>&1; then
+  echo "refusing switch while a Producer or transport source is active" >&2
+  exit 1
+fi
+
+write_state STOPPING_VENDOR
+kill -TERM "$vendor_pid"
+if ! wait_dead "$vendor_pid" "$vendor"; then
+  echo "vendor daemon ignored SIGTERM; switch aborted without SIGKILL" >&2
+  exit 1
+fi
+vendor_stopped=1
+
+if pidof x5-bulkd >/dev/null 2>&1; then
+  echo "a vendor daemon reappeared after shutdown; candidate start aborted" >&2
+  exit 1
+fi
+
+rm -f "$ready_path" "$socket_path"
+write_state STARTING_CANDIDATE
+: >"$candidate_log"
+setsid "$candidate" \
+  --mount "$mount_path" \
+  --socket "$socket_path" \
+  --ready "$ready_path" \
+  --chunk-bytes 1048576 \
+  --socket-buffer-bytes 8388608 \
+  --coalesce-ms 1 \
+  </dev/null >>"$candidate_log" 2>&1 &
+candidate_pid=$!
+printf '%s\n' "$candidate_pid" >"$candidate_pid_file"
+
+count=0
+while [ "$count" -lt 150 ]; do
+  if pid_exe_is "$candidate_pid" "$candidate" && [ -e "$ready_path" ] &&
+     [ -S "$socket_path" ]; then
+    break
+  fi
+  kill -0 "$candidate_pid" 2>/dev/null || break
+  sleep 0.1
+  count=$((count + 1))
+done
+if ! pid_exe_is "$candidate_pid" "$candidate" || [ ! -e "$ready_path" ] ||
+   [ ! -S "$socket_path" ]; then
+  echo "candidate failed to become ready" >&2
+  rollback candidate-start-failed
+  exit 1
+fi
+
+deadline=$(( $(date +%s) + timeout_seconds ))
+write_state "CANDIDATE_READY pid=$candidate_pid deadline=$deadline"
+echo "candidate_ready pid=$candidate_pid deadline=$deadline"
+while pid_exe_is "$candidate_pid" "$candidate"; do
+  if [ -e "$finish_request" ]; then
+    rollback finish-request
+    exit 0
+  fi
+  now=$(date +%s)
+  if [ "$now" -ge "$deadline" ]; then
+    rollback timeout
+    exit 0
+  fi
+  sleep 1
+done
+
+rollback candidate-exited
+exit 1

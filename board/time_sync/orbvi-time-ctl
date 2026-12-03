@@ -1,0 +1,187 @@
+#!/bin/sh
+# Explicit board-only management. Merely installing this file changes no clock.
+set -eu
+state=${ORBVI_TIME_STATE:-/run/orbvi-time}
+proc=${ORBVI_TIME_PROC:-/proc}
+uart=${ORBVI_TIME_UART:-/dev/ttyS1}
+pps=${ORBVI_TIME_PPS:-/dev/pps1}
+gps_link=${ORBVI_TIME_GPS_LINK:-/dev/gps0}
+pps_link=${ORBVI_TIME_PPS_LINK:-/dev/gpspps0}
+ntpd=${ORBVI_TIME_NTPD:-/usr/sbin/ntpd}
+# Explicit existing config permits reuse of a vendor-owned compatible daemon.
+config=${ORBVI_TIME_CONFIG:-$state/ntp.conf}
+baud=${ORBVI_TIME_BAUD:-115200}
+refid=${ORBVI_TIME_REFID:-GPS}
+fail() { echo "orbvi-time: $*" >&2; exit 1; }
+case "$baud" in 4800) mode=1;; 9600) mode=17;; 19200) mode=33;; 38400) mode=49;; 57600) mode=65;; 115200) mode=89;; *) fail 'unsupported NMEA baud';; esac
+case "$refid" in ''|*[!A-Za-z0-9]*) fail 'refid must be 1..4 alphanumeric characters';; esac
+[ "${#refid}" -le 4 ] || fail 'refid too long'
+for path in "$state" "$proc" "$uart" "$pps" "$gps_link" "$pps_link" "$config" "$ntpd"; do
+  case "$path" in /*) ;; *) fail 'all paths must be absolute';; esac
+done
+alias_ok() { [ -L "$1" ] && [ "$(readlink -f "$1")" = "$(readlink -f "$2")" ]; }
+alias_create() {
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    alias_ok "$1" "$2" || fail "device alias conflict: $1"
+  else ln -s "$2" "$1"; fi
+}
+compatible_config() {
+  [ -r "$config" ] &&
+  grep -Eq "^server[[:space:]]+127\.127\.20\.0[[:space:]]+mode[[:space:]]+$mode([[:space:]]|$)" "$config" &&
+  grep -Eq "^fudge[[:space:]]+127\.127\.20\.0[[:space:]].*flag1[[:space:]]+1" "$config" &&
+  alias_ok "$gps_link" "$uart" && alias_ok "$pps_link" "$pps"
+}
+uses_config() {
+  # Match the argument following -c, not an arbitrary path elsewhere in argv.
+  tr '\000' '\n' <"$1/cmdline" | awk -v wanted="$config" '
+    NR == 1 { have_program = length($0) > 0; next }
+    pending { if ($0 == wanted) matched = 1; else mismatched = 1; pending = 0; next }
+    $0 == "-c" || $0 == "--configfile" { explicit = 1; pending = 1; next }
+    /^-c./ { explicit = 1; if (substr($0, 3) == wanted) matched = 1; else mismatched = 1 }
+    /^--configfile=/ { explicit = 1; if (substr($0, 14) == wanted) matched = 1; else mismatched = 1 }
+    END { exit !(have_program && !pending && !mismatched &&
+                 (matched || (!explicit && wanted == "/etc/ntp.conf"))) }'
+
+}
+# Clock writers and all serial/PPS file owners must be checked before launch.
+# cmdline identity is also checked immediately before stopping an owned PID.
+scan() {
+  existing=
+  ntp_socket_seen=0
+  uart_canonical=$(readlink -f "$uart")
+  pps_canonical=$(readlink -f "$pps")
+  for item in "$proc"/[0-9]*; do
+    [ -r "$item/comm" ] || continue
+    pid=${item##*/}
+    comm=$(cat "$item/comm")
+    case "$comm" in ntpd|chronyd|systemd-timesyn*|ptp4l|phc2sys|gpsd)
+      if [ "$comm" = ntpd ] && uses_config "$item" && compatible_config; then
+        [ -z "$existing" ] || fail 'multiple competing time daemons'
+        existing=$pid
+      else fail "competing clock/UART writer: $comm pid=$pid"; fi
+      ;;
+    esac
+    for fd in "$item"/fd/*; do
+      target=$(readlink -f "$fd" 2>/dev/null || true)
+      case "$target" in "$uart_canonical"|"$pps_canonical")
+        [ "$pid" = "$existing" ] || fail "competing device owner pid=$pid: $target";;
+      esac
+    done
+  done
+  # Reject UDP123 bindings that cannot be attributed to the compatible daemon.
+  for table in "$proc/net/udp" "$proc/net/udp6"; do
+    [ -r "$table" ] || continue
+    inodes=$(awk '{ split($2, address, ":"); if (toupper(address[2]) == "007B") print $10 }' "$table")
+    for inode in $inodes; do
+      socket_owner=0
+      if [ -n "$existing" ]; then
+        for fd in "$proc/$existing"/fd/*; do
+          [ "$(readlink "$fd" 2>/dev/null || true)" != "socket:[$inode]" ] || socket_owner=1
+        done
+      fi
+      [ "$socket_owner" -eq 1 ] || fail 'NTP port 123 is occupied by an unverified owner'
+      ntp_socket_seen=1
+    done
+  done
+}
+owned() {
+  [ -r "$state/ntpd.pid" ] || return 1
+  owned_pid=$(cat "$state/ntpd.pid")
+  case "$owned_pid" in ''|*[!0-9]*) return 1;; esac
+  [ -r "$proc/$owned_pid/comm" ] && [ "$(cat "$proc/$owned_pid/comm")" = ntpd ] || return 1
+  [ -r "$state/owned.identity" ] && [ -r "$proc/$owned_pid/stat" ] || return 1
+  [ "$(cat "$state/owned.identity")" = "$(awk '{print $22}' "$proc/$owned_pid/stat")" ] || return 1
+  uses_config "$proc/$owned_pid"
+}
+command=${1:-status}
+case "$command" in
+configure)
+  mkdir -p "$state"
+  [ -e "$uart" ] && [ -e "$pps" ] || fail 'UART/PPS devices missing'
+  alias_create "$gps_link" "$uart"
+  alias_create "$pps_link" "$pps"
+  [ ! -e "$config" ] || fail 'configuration exists; inspect it rather than overwrite'
+  cat >"$config" <<EOF
+# ORBVI external calendar + matching PPS; no network fallback.
+# mode89: 115200 baud (80) + RMC (1) + ZDA (8), documented board mode.
+# NMEA time must identify the same UTC second as the paired PPS edge.
+tinker panic 0
+restrict default ignore
+restrict 127.0.0.1
+restrict ::1
+server 127.127.20.0 mode $mode minpoll 4 maxpoll 4 prefer
+fudge 127.127.20.0 flag1 1 flag2 0 refid $refid
+EOF
+  echo "configured $config; explicit start permits system clock stepping"
+  ;;
+start)
+  mkdir -p "$state"
+  mkdir "$state/control.lock" 2>/dev/null || fail 'another controller is active'
+  launch_child=
+  launch_identity=
+  cleanup_start() {
+    if [ -n "$launch_child" ] && [ -n "$launch_identity" ] &&
+       [ -r "$proc/$launch_child/stat" ] &&
+       [ "$(awk '{print $22}' "$proc/$launch_child/stat")" = "$launch_identity" ]; then
+      # Failure cleanup is limited to this exact newly launched process.
+      kill -KILL "$launch_child" 2>/dev/null || true
+      wait "$launch_child" 2>/dev/null || true
+    fi
+    rmdir "$state/control.lock"
+  }
+  trap cleanup_start EXIT
+  trap 'exit 1' HUP INT TERM
+  compatible_config || fail 'configure/review device aliases and NMEA/PPS config first'
+  scan
+  if [ -n "$existing" ]; then echo "reusing external compatible ntpd pid=$existing"; exit 0; fi
+  [ -x "$ntpd" ] || fail 'ntpd executable missing'
+  # -g and panic0 allow initial correction from a wrong epoch; -n stays supervised.
+  "$ntpd" -n -g -c "$config" -p "$state/daemon.pid" >>"$state/ntpd.log" 2>&1 &
+  child=$!
+  launch_child=$child
+  launch_identity=$(awk '{print $22}' "$proc/$child/stat" 2>/dev/null || true)
+  [ -n "$launch_identity" ] || fail 'ntpd exited before launch identity could be recorded'
+  attempts=0
+  while [ "$attempts" -lt 20 ]; do
+    if [ -r "$proc/$child/comm" ] && [ "$(cat "$proc/$child/comm")" = ntpd ] &&
+       uses_config "$proc/$child"; then
+      scan
+      [ "$existing" != "$child" ] || [ "$ntp_socket_seen" -ne 1 ] || break
+    fi
+    attempts=$((attempts + 1)); sleep 0.05
+  done
+  [ "$attempts" -lt 20 ] || fail 'ntpd did not become ready; inspect ntpd.log'
+  # A PID alone is insufficient ownership evidence: bind it to kernel starttime.
+  if [ -r "$proc/$child/stat" ]; then
+    awk '{print $22}' "$proc/$child/stat" >"$state/owned.identity"
+    printf '%s\n' "$child" >"$state/ntpd.pid"
+  else fail 'ntpd exited before ownership could be recorded'; fi
+  launch_child=
+  echo "started owned ntpd pid=$child; inspect status/ntpd.log for lock"
+  ;;
+status)
+  scan
+  if owned; then echo "owned ntpd pid=$owned_pid (running; lock requires live ntpq/PPS/RMC evidence)";
+  elif [ -n "$existing" ]; then echo "external compatible ntpd pid=$existing (running; lock not certified by status)";
+  else echo 'no compatible ntpd running'; exit 1; fi
+  ;;
+stop)
+  owned || fail 'refusing to stop unowned or stale daemon PID'
+  kill -TERM "$owned_pid"
+  attempts=0
+  while owned && [ "$attempts" -lt 40 ]; do
+    attempts=$((attempts + 1)); sleep 0.05
+  done
+  if owned; then
+    kill -KILL "$owned_pid"
+    attempts=0
+    while owned && [ "$attempts" -lt 20 ]; do
+      attempts=$((attempts + 1)); sleep 0.05
+    done
+  fi
+  if owned; then fail 'owned ntpd did not exit; ownership evidence retained'; fi
+  rm -f "$state/ntpd.pid" "$state/owned.identity"
+  echo "requested stop of owned ntpd pid=$owned_pid"
+  ;;
+*) fail 'usage: orbvi-time-ctl configure|start|status|stop';;
+esac

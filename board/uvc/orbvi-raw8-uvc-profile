@@ -1,0 +1,376 @@
+#!/bin/sh
+# Transactional UVC profile switch. apply/rollback deliberately run detached:
+# writing the Gadget UDC disconnects the same USB link that carries ADB.
+set -eu
+
+base=/userdata/orbvi-usb
+state=$base/uvc-profile-state
+logs=$base/logs
+log=$logs/uvc-profile.log
+gadget=/sys/kernel/config/usb_gadget/x5-vision
+function=$gadget/functions/uvc.fisheye
+header=$function/streaming/header/h
+format=$function/streaming/uncompressed/r8
+frame=$format/2560x1089
+udc_file=$gadget/UDC
+service_ctl=$base/service/orbvi-usb-service-ctl
+uvc_ctl=$base/service/orbvi-raw8-uvc-ctl
+vendor=/app/platform_samples/sample_usb/uvc-gadget/uvc-gadget
+vendor_socket=/run/x5-usb-gadget/fisheye.sock
+approval=APPROVE-USB-REENUMERATION
+candidate_file=$base/service/raw8.release.path
+uvc_link=$gadget/configs/c.1/uvc.fisheye
+default_uvc_link_target=../../../../usb_gadget/x5-vision/functions/uvc.fisheye
+
+say()
+{
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >>"$log"
+}
+
+write_attr()
+{
+  printf '%s\n' "$2" >"$1"
+}
+
+wait_dead()
+{
+  pid=$1
+  count=0
+  while kill -0 "$pid" 2>/dev/null && [ "$count" -lt 100 ]; do
+    sleep 0.1
+    count=$((count + 1))
+  done
+  ! kill -0 "$pid" 2>/dev/null
+}
+
+stop_vendor()
+{
+  for pid in $(pidof uvc-gadget 2>/dev/null || true); do
+    exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+    [ "$exe" = "$vendor" ] || {
+      say "refusing to signal unexpected uvc-gadget executable pid=$pid exe=$exe"
+      return 1
+    }
+    kill -INT "$pid"
+    wait_dead "$pid" || {
+      say "vendor uvc-gadget did not stop pid=$pid"
+      return 1
+    }
+  done
+}
+
+start_vendor()
+{
+  pidof uvc-gadget >/dev/null 2>&1 && return 0
+  setsid "$vendor" -s "$vendor_socket" -m 16777216 \
+    x5-vision/functions/uvc.fisheye </dev/null \
+    >>"$logs/vendor-uvc-gadget.log" 2>&1 &
+  count=0
+  while [ "$count" -lt 50 ]; do
+    pidof uvc-gadget >/dev/null 2>&1 && return 0
+    sleep 0.1
+    count=$((count + 1))
+  done
+  say "vendor uvc-gadget failed to restart"
+  return 1
+}
+
+unbind()
+{
+  current=$(cat "$udc_file" 2>/dev/null || true)
+  [ -z "$current" ] || printf '\n' >"$udc_file"
+}
+
+bind()
+{
+  udc=$(cat "$state/udc" 2>/dev/null || echo 35100000.usb)
+  [ -n "$udc" ] || udc=35100000.usb
+  write_attr "$udc_file" "$udc"
+}
+
+unlink_uvc_function()
+{
+  if [ -L "$uvc_link" ]; then
+    readlink "$uvc_link" >"$state/uvc-link-target"
+    rm "$uvc_link"
+  fi
+}
+
+link_uvc_function()
+{
+  [ -L "$uvc_link" ] && return 0
+  # configfs resolves the source argument as an existing config item; passing
+  # back readlink's display value is not accepted by this kernel (ENOENT).
+  ln -s "$function" "$uvc_link"
+}
+
+unlink_streaming_headers()
+{
+  for speed in fs hs ss; do
+    link=$function/streaming/class/$speed/h
+    [ ! -L "$link" ] || rm "$link"
+  done
+}
+
+link_streaming_headers()
+{
+  for speed in fs hs ss; do
+    link=$function/streaming/class/$speed/h
+    [ -L "$link" ] || ln -s "$header" "$link"
+  done
+}
+
+configure_raw8()
+{
+  # The uncompressed configfs item is created with the standard YUY2 GUID.
+  # Its format-level attributes must be set before a frame child is created;
+  # otherwise this kernel reports EBUSY.
+  mkdir -p "$format"
+  write_attr "$format/bBitsPerPixel" 16
+  write_attr "$format/bDefaultFrameIndex" 1
+  mkdir -p "$frame"
+  write_attr "$frame/wWidth" 2560
+  write_attr "$frame/wHeight" 1089
+  write_attr "$frame/dwMinBitRate" 1338163200
+  write_attr "$frame/dwMaxBitRate" 1338163200
+  write_attr "$frame/dwMaxVideoFrameBufferSize" 5575680
+  write_attr "$frame/dwDefaultFrameInterval" 333333
+  write_attr "$frame/dwFrameInterval" 333333
+  [ -L "$header/r8" ] || ln -s "$format" "$header/r8"
+  write_attr "$function/streaming_maxpacket" 3072
+  # 3072 * (8 + 1) * 8000 = 221.184 MB/s, leaving 32% headroom over
+  # the 167.2704 MB/s RAW8 payload without reserving almost the entire
+  # SuperSpeed periodic budget (burst 15 previously hung the host xHCI).
+  write_attr "$function/streaming_maxburst" 8
+  write_attr "$function/streaming_interval" 1
+}
+
+remove_raw8()
+{
+  [ ! -L "$header/r8" ] || rm "$header/r8"
+  [ ! -d "$frame" ] || rmdir "$frame"
+  [ ! -d "$format" ] || rmdir "$format"
+}
+
+save_baseline()
+{
+  mkdir -p "$state" "$logs"
+  cat "$udc_file" >"$state/udc"
+  cat "$function/streaming_maxpacket" >"$state/streaming_maxpacket"
+  cat "$function/streaming_maxburst" >"$state/streaming_maxburst"
+  cat "$function/streaming_interval" >"$state/streaming_interval"
+  cat "$base/service/producer.image-transport" \
+    >"$state/producer.image-transport" 2>/dev/null || \
+    printf '%s\n' x5us-bulk >"$state/producer.image-transport"
+  cat "$base/service/release.path" >"$state/release.path"
+}
+
+restore_baseline_attrs()
+{
+  write_attr "$function/streaming_maxpacket" \
+    "$(cat "$state/streaming_maxpacket" 2>/dev/null || echo 1024)"
+  write_attr "$function/streaming_maxburst" \
+    "$(cat "$state/streaming_maxburst" 2>/dev/null || echo 3)"
+  write_attr "$function/streaming_interval" \
+    "$(cat "$state/streaming_interval" 2>/dev/null || echo 1)"
+}
+
+rollback_internal()
+{
+  say "rollback begin"
+  "$service_ctl" stop >>"$log" 2>&1 || true
+  "$uvc_ctl" stop >>"$log" 2>&1 || true
+  stop_vendor || true
+  unbind || true
+  unlink_uvc_function || true
+  unlink_streaming_headers || true
+  remove_raw8 || true
+  restore_baseline_attrs || true
+  link_streaming_headers || true
+  link_uvc_function || true
+  bind || true
+  start_vendor || true
+  previous=$(cat "$state/producer.image-transport" 2>/dev/null || echo x5us-bulk)
+  write_attr "$base/service/producer.image-transport" "$previous"
+  previous_release=$(cat "$state/release.path" 2>/dev/null || true)
+  if [ -n "$previous_release" ]; then
+    write_attr "$base/service/release.path" "$previous_release"
+  fi
+  "$service_ctl" start >>"$log" 2>&1 || true
+  write_attr "$state/mode" legacy
+  say "rollback complete"
+}
+
+apply_worker()
+{
+  mkdir -p "$state" "$logs"
+  mkdir "$state/lock" || { say "another profile operation is active"; exit 1; }
+  rollback_needed=0
+  cleanup()
+  {
+    rc=$?
+    trap - EXIT
+    if [ "$rollback_needed" -ne 0 ]; then rollback_internal; fi
+    rmdir "$state/lock" 2>/dev/null || true
+    exit "$rc"
+  }
+  trap cleanup EXIT
+
+  say "RAW8 apply begin"
+  [ -d "$function" ]
+  [ -x "$service_ctl" ]
+  [ -x "$uvc_ctl" ]
+  candidate=$(cat "$candidate_file")
+  case "$candidate" in /userdata/orbvi-usb/releases/*) ;; *) exit 1 ;; esac
+  [ -x "$candidate/orbvi-usb-producer" ]
+  [ -x "$candidate/orbvi-usb-service" ]
+  [ -x "$candidate/orbvi-raw8-uvc-gadget" ]
+  save_baseline
+  rollback_needed=1
+  "$service_ctl" stop >>"$log" 2>&1
+  stop_vendor
+  unbind
+  unlink_uvc_function
+  unlink_streaming_headers
+  configure_raw8
+  link_streaming_headers
+  link_uvc_function
+  bind
+  write_attr "$base/service/release.path" "$candidate"
+  "$uvc_ctl" start >>"$log" 2>&1
+  write_attr "$base/service/producer.image-transport" raw8-uvc
+  "$service_ctl" start >>"$log" 2>&1
+  "$uvc_ctl" status >>"$log" 2>&1
+  "$service_ctl" status >>"$log" 2>&1
+  write_attr "$state/mode" raw8
+  rollback_needed=0
+  say "RAW8 apply complete; host must rediscover ADB and V4L2"
+}
+
+retune_worker()
+{
+  mkdir -p "$state" "$logs"
+  mkdir "$state/lock" || { say "another profile operation is active"; exit 1; }
+  rollback_needed=0
+  cleanup()
+  {
+    rc=$?
+    trap - EXIT
+    if [ "$rollback_needed" -ne 0 ]; then rollback_internal; fi
+    rmdir "$state/lock" 2>/dev/null || true
+    exit "$rc"
+  }
+  trap cleanup EXIT
+
+  say "RAW8 retune begin"
+  [ "$(cat "$state/mode" 2>/dev/null || true)" = raw8 ]
+  [ -d "$frame" ]
+  [ -L "$header/r8" ]
+  rollback_needed=1
+  "$service_ctl" stop >>"$log" 2>&1
+  "$uvc_ctl" stop >>"$log" 2>&1
+  unbind
+  unlink_uvc_function
+  unlink_streaming_headers
+  rm "$header/r8"
+  # This X5 BSP aliases dwBytesPerLine with dwMaxVideoFrameBufferSize for
+  # uncompressed frames.  Never write dwBytesPerLine here: it previously
+  # replaced the 5,575,680-byte descriptor value with 5,120.
+  write_attr "$frame/dwMaxVideoFrameBufferSize" 5575680
+  ln -s "$format" "$header/r8"
+  write_attr "$function/streaming_maxpacket" 3072
+  write_attr "$function/streaming_maxburst" 8
+  write_attr "$function/streaming_interval" 1
+  link_streaming_headers
+  link_uvc_function
+  bind
+  "$uvc_ctl" start >>"$log" 2>&1
+  "$service_ctl" start >>"$log" 2>&1
+  "$uvc_ctl" status >>"$log" 2>&1
+  "$service_ctl" status >>"$log" 2>&1
+  rollback_needed=0
+  say "RAW8 retune complete; max frame 5575680, maxburst 8"
+}
+
+rollback_worker()
+{
+  mkdir -p "$state" "$logs"
+  mkdir "$state/lock" || { say "another profile operation is active"; exit 1; }
+  trap 'rmdir "$state/lock" 2>/dev/null || true' EXIT
+  rollback_internal
+}
+
+launch_worker()
+{
+  operation=$1
+  mkdir -p "$state" "$logs"
+  setsid "$0" "_$operation" </dev/null >>"$log" 2>&1 &
+  worker=$!
+  # Do not let the adb shell exit until the detached worker has acquired its
+  # operation lock.  On this board adbd may reap a just-spawned descendant
+  # when the remote shell closes before the child has entered setsid().
+  count=0
+  while [ "$count" -lt 20 ] && [ ! -d "$state/lock" ]; do
+    if ! kill -0 "$worker" 2>/dev/null; then
+      wait "$worker" || true
+      echo "failed to start $operation worker; see $log" >&2
+      return 1
+    fi
+    sleep 0.1
+    count=$((count + 1))
+  done
+  [ -d "$state/lock" ] || {
+    echo "$operation worker did not acquire its lock; see $log" >&2
+    return 1
+  }
+  echo "scheduled $operation worker pid=$worker; USB and ADB will disconnect briefly"
+}
+
+status()
+{
+  echo "mode=$(cat "$state/mode" 2>/dev/null || echo legacy)"
+  echo "operation=$([ -d "$state/lock" ] && echo active || echo idle)"
+  echo "udc=$(cat "$udc_file" 2>/dev/null || echo unavailable)"
+  echo "raw8_descriptor=$([ -d "$frame" ] && echo present || echo absent)"
+  echo "streaming_maxpacket=$(cat "$function/streaming_maxpacket" 2>/dev/null || echo unavailable)"
+  echo "streaming_maxburst=$(cat "$function/streaming_maxburst" 2>/dev/null || echo unavailable)"
+  echo "vendor_uvc_gadget=$(pidof uvc-gadget 2>/dev/null || echo stopped)"
+  echo "candidate_release=$(cat "$candidate_file" 2>/dev/null || echo unset)"
+  echo "active_release=$(cat "$base/service/release.path" 2>/dev/null || echo unset)"
+  "$uvc_ctl" status 2>/dev/null || true
+}
+
+case "${1:-}" in
+  plan)
+    echo "apply: stop resident producer service and vendor UVC daemon; unbind/rebind x5-vision; add YUY2 2560x1089@30 RAW8 container; start RAW8 UVC daemon; select raw8-uvc Producer"
+    echo "retune: while RAW8 is active, correct frame-size descriptor and reduce periodic bandwidth reservation; preserve the saved legacy rollback baseline"
+    echo "rollback: restore MJPEG-only endpoint attributes, vendor UVC daemon and x5us-bulk Producer"
+    ;;
+  status) status ;;
+  logs) tail -n "${2:-100}" "$log" 2>/dev/null || true ;;
+  apply)
+    [ "${2:-}" = "$approval" ] || {
+      echo "refusing high-risk switch without exact token: $approval" >&2
+      exit 2
+    }
+    launch_worker apply_worker
+    ;;
+  rollback)
+    [ "${2:-}" = "$approval" ] || {
+      echo "refusing high-risk rollback without exact token: $approval" >&2
+      exit 2
+    }
+    launch_worker rollback_worker
+    ;;
+  retune)
+    [ "${2:-}" = "$approval" ] || {
+      echo "refusing high-risk retune without exact token: $approval" >&2
+      exit 2
+    }
+    launch_worker retune_worker
+    ;;
+  _apply_worker) apply_worker ;;
+  _retune_worker) retune_worker ;;
+  _rollback_worker) rollback_worker ;;
+  *) echo "Usage: $0 {plan|status|logs [N]|apply $approval|retune $approval|rollback $approval}" >&2; exit 2 ;;
+esac

@@ -1,0 +1,160 @@
+#!/bin/sh
+set -u
+
+base=${ORBVI_USB_BASE:-/userdata/orbvi-usb}
+service_dir=$base/service
+state_dir=$base/service-state
+log_dir=$base/logs
+release=$(cat "$service_dir/release.path" 2>/dev/null || true)
+service=$release/orbvi-usb-service
+producer=$release/orbvi-usb-producer
+socket_mode=$(cat "$service_dir/producer.socket-io-mode" 2>/dev/null || echo blocking)
+affinity_profile=$(cat "$service_dir/producer.thread-affinity-profile" 2>/dev/null || echo split8-tx1)
+trigger_frequency_hz=$(cat "$service_dir/producer.trigger-frequency-hz" 2>/dev/null || echo 10)
+data_endpoint=$(cat "$service_dir/producer.data-endpoint" 2>/dev/null || true)
+image_transport=$(cat "$service_dir/producer.image-transport" 2>/dev/null || echo x5us-bulk)
+raw8_uvc_socket=$(cat "$service_dir/producer.raw8-uvc-socket" 2>/dev/null || echo /run/x5-usb-gadget/raw8.sock)
+read_exposure=$(cat "$service_dir/producer.read-exposure" 2>/dev/null || echo 0)
+time_authority=$(cat "$service_dir/producer.time-authority" 2>/dev/null || echo external-pps-uart)
+time_capture_uncertainty_ns=$(cat "$service_dir/producer.time-capture-uncertainty-ns" 2>/dev/null || echo 1000000)
+time_pps_assert=$(cat "$service_dir/producer.time-pps-assert" 2>/dev/null || echo /sys/class/pps/pps1/assert)
+time_refid=$(cat "$service_dir/producer.time-refid" 2>/dev/null || echo .GPS.)
+stop_request=$state_dir/stop.request
+supervisor_pid=$state_dir/supervisor.pid
+service_log=$log_dir/service.log
+
+mkdir -p "$state_dir" "$log_dir" || exit 1
+printf '%s\n' "$$" >"$supervisor_pid" || exit 1
+[ -x "$service" ] && [ -x "$producer" ] || {
+  echo "missing release binaries: $release" >>"$service_log"
+  exit 1
+}
+case "$socket_mode" in nonblocking|blocking) ;; *)
+  echo "invalid producer.socket-io-mode: $socket_mode" >>"$service_log"
+  exit 1
+esac
+case "$affinity_profile" in none|split8-tx1|split8-bridge01) ;; *)
+  echo "invalid producer.thread-affinity-profile: $affinity_profile" >>"$service_log"
+  exit 1
+esac
+case "$trigger_frequency_hz" in
+  ''|*[!0-9]*|0) echo "invalid producer.trigger-frequency-hz: $trigger_frequency_hz" >>"$service_log"; exit 1 ;;
+  *) [ "$trigger_frequency_hz" -le 30 ] || {
+    echo "invalid producer.trigger-frequency-hz: $trigger_frequency_hz" >>"$service_log"
+    exit 1
+  } ;;
+esac
+case "$data_endpoint" in ''|/dev/usb-ffs/x5-data/ep1) ;; *)
+  echo "invalid producer.data-endpoint: $data_endpoint" >>"$service_log"
+  exit 1
+esac
+case "$image_transport" in x5us-bulk|raw8-uvc|nv12-bulk) ;; *)
+  echo "invalid producer.image-transport: $image_transport" >>"$service_log"
+  exit 1
+esac
+[ -n "$raw8_uvc_socket" ] || {
+  echo "empty producer.raw8-uvc-socket" >>"$service_log"
+  exit 1
+}
+case "$read_exposure" in 0|1) ;; *)
+  echo "invalid producer.read-exposure: $read_exposure" >>"$service_log"
+  exit 1
+esac
+case "$time_authority" in disabled|simulated-mcu|trusted-gnss|external-pps-uart) ;; *)
+  echo "invalid producer.time-authority: $time_authority" >>"$service_log"
+  exit 1
+esac
+case "$time_capture_uncertainty_ns" in
+  ''|*[!0-9]*) echo "invalid producer.time-capture-uncertainty-ns: $time_capture_uncertainty_ns" >>"$service_log"; exit 1 ;;
+esac
+if [ "$time_authority" = trusted-gnss ] &&
+   { [ ! -r "$service_dir/producer.time-capture-uncertainty-ns" ] || [ "$time_capture_uncertainty_ns" -eq 0 ]; }; then
+  echo "trusted-gnss requires nonzero producer.time-capture-uncertainty-ns" >>"$service_log"
+  exit 1
+fi
+
+child=
+stop_child()
+{
+  [ -n "$child" ] || return 0
+  kill -INT "$child" 2>/dev/null || true
+}
+trap 'stop_child' INT TERM HUP
+
+restart_count=0
+while [ ! -e "$stop_request" ]; do
+  started=$(date +%s)
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) starting resident service release=$release" \
+    >>"$service_log"
+  set -- "$service" \
+    --socket /run/x5-usb-gadget/bulk.sock \
+    --producer "$producer" \
+    --state-dir "$state_dir" \
+    --log-dir "$log_dir" \
+    --generation-file "$state_dir/producer.generation"
+  service_help=$state_dir/service.help
+  "$service" --help >"$service_help" 2>&1 || true
+  if grep -q -- '--producer-socket-io-mode' "$service_help"; then
+    set -- "$@" --producer-socket-io-mode "$socket_mode"
+  fi
+  if grep -q -- '--producer-thread-affinity-profile' "$service_help"; then
+    set -- "$@" --producer-thread-affinity-profile "$affinity_profile"
+  fi
+  if grep -q -- '--producer-image-transport' "$service_help"; then
+    set -- "$@" --producer-image-transport "$image_transport"
+  elif [ "$image_transport" != x5us-bulk ]; then
+    echo "release does not support image transport: $image_transport" >>"$service_log"
+    exit 1
+  fi
+  if grep -q -- '--producer-raw8-uvc-socket' "$service_help"; then
+    set -- "$@" --producer-raw8-uvc-socket "$raw8_uvc_socket"
+  elif [ "$image_transport" = raw8-uvc ]; then
+    echo "release does not support RAW8 UVC socket" >>"$service_log"
+    exit 1
+  fi
+  if [ "$read_exposure" = 1 ]; then
+    if grep -q -- '--producer-read-exposure' "$service_help"; then
+      set -- "$@" --producer-read-exposure
+    else
+      echo "release does not support exposure metadata" >>"$service_log"
+      exit 1
+    fi
+  fi
+  if grep -q -- '--producer-trigger-frequency-hz' "$service_help"; then
+    set -- "$@" --producer-trigger-frequency-hz "$trigger_frequency_hz"
+  elif [ "$image_transport" = raw8-uvc ]; then
+    echo "release does not support trigger frequency" >>"$service_log"
+    exit 1
+  fi
+  if grep -q -- '--producer-time-authority' "$service_help"; then
+    set -- "$@" --producer-time-authority "$time_authority" \
+      --producer-time-capture-uncertainty-ns "$time_capture_uncertainty_ns"
+  elif [ "$time_authority" = trusted-gnss ] || [ "$time_authority" = external-pps-uart ]; then
+    echo "release does not support trusted time metadata authority" >>"$service_log"
+    exit 1
+  elif [ "$time_authority" = simulated-mcu ]; then
+    # Safe rollback compatibility: an r8.6 service has no time metadata
+    # option.  Continue without device time; the host must use receive time.
+    echo "release has no time metadata; simulated MCU state omitted" >>"$service_log"
+  fi
+  if grep -q -- '--producer-time-pps-assert' "$service_help"; then
+    set -- "$@" --producer-time-pps-assert "$time_pps_assert" --producer-time-refid "$time_refid"
+  fi
+  if [ -n "$data_endpoint" ]; then
+    set -- "$@" --producer-data-endpoint "$data_endpoint"
+  fi
+  "$@" >>"$service_log" 2>&1 &
+  child=$!
+  wait "$child"
+  rc=$?
+  child=
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) resident service exit=$rc" \
+    >>"$service_log"
+  [ ! -e "$stop_request" ] || break
+  restart_count=$((restart_count + 1))
+  printf '%s\n' "$restart_count" >"$state_dir/service.restart-count"
+  now=$(date +%s)
+  runtime=$((now - started))
+  if [ "$runtime" -lt 10 ]; then sleep 2; else sleep 1; fi
+done
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) supervisor stopped" >>"$service_log"

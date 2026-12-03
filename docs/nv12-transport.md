@@ -1,0 +1,100 @@
+# NV12 图像组、话题与图像恢复
+
+## 数据路径
+
+板端 `--image-transport nv12-bulk` 使用 VIN 到硬件 ISP 的 DDR 路径，获取原生 1088×1280 NV12。四个相机组成完整同步组，经 X5US Bulk 发送；主机默认将 Y 和 UV 一并顺时针旋转 90°，输出 1280×1088。
+
+ISP 使用 `--tuning` 指定的文件，默认 `/usr/hobot/lib/sensor/sc132gs_tuning.json`，无效配置会使初始化失败。这里的 ISP tuning 用于图像生成，不是相机内参或相机间外参。本工程不加载或提供几何标定，也不发布 CameraInfo。
+
+板端需显式选中 NV12：常驻服务参数为 `--producer-image-transport nv12-bulk`，监督进程配置文件为 `producer.image-transport`。主机 YAML 本身不能切换板端 ISP 模式。
+
+## 帧率与数据量
+
+默认 GPIO417 触发为 10 Hz，即周期 100 ms、脉冲宽度 1 ms。常驻服务把 `--producer-trigger-frequency-hz` 传给 Producer 的 `--trigger-frequency-hz`。已有配置文件 `producer.trigger-frequency-hz` 的显式值优先。
+
+SC132GS 外部从模式保留 30 Hz 上限相关的 sensor/MIPI 配置；实际采集频率跟随触发脉冲。若使用独立外部触发源而不启用软件触发，频率由该外部源决定。PPS 是独立授时参考，不控制图像帧率。
+
+四路原生图像在 10 Hz 时有 83,558,400 字节/秒的有效 NV12 像素数据，未计协议开销。分辨率或帧率变化需重新验收，不承诺仅凭理论 USB 带宽就能持续无丢帧。
+
+## 默认发布
+
+```bash
+ros2 launch orbvi_image_proc orbvi_nv12.launch.py
+```
+
+| 话题 | 消息类型 | QoS | 默认用途 |
+| --- | --- | --- | --- |
+| `/orbvi/image_group` | `orbvi_usb_msgs/ImageGroup` | best_effort、KEEP_LAST 2 | 单个 DDS 样本中的完整四目 NV12 |
+| `/orbvi/imu0` | `sensor_msgs/Imu` | reliable、KEEP_LAST 5 | 加速度、角速度与采集时间 |
+| `/orbvi/diagnostics` | `diagnostic_msgs/DiagnosticArray` | reliable、KEEP_LAST 10 | 默认每秒一次运行状态 |
+
+IMU 与单路图像拥有独立 QoS 对象；`qos.sensor_depth` 控制对应历史深度，可靠性分别设置。图像组深度由 `image_group.qos_depth` 控制。Reliable 是 DDS 层交付策略，不能补回采集、USB 或应用队列已经丢弃的样本。
+
+`cameras.publish_individual: false` 和 `four_camera_group.enabled: false` 避免重复大图发布。默认启动器不启动预览节点，因此不创建独立 image_raw、image_mono、image_color 话题。ROS 框架自身的系统话题不在上述业务话题列表内。
+
+## 图像组包含什么
+
+`ImageGroup` 由公共 Header、组号、boot/session 身份、时间来源/有效性、四路原始及映射时间、可选曝光时长和固定四个 ImageFrame 组成。
+
+每个 `ImageFrame` 包含：
+
+| 字段 | 含义 |
+| --- | --- |
+| `header` | 公共选定采集时间戳及本相机的 frame_id |
+| `camera_id` | 按顺序为 0、1、2、3 |
+| `width`、`height` | 当前存储图像的宽高 |
+| `encoding` | 当前路径为 nv12 |
+| `stride_y`、`stride_uv` | 两个平面的行步长，包含填充 |
+| `data` | 完整 Y 平面，随后为完整交织 UV 平面 |
+
+数组没有 CameraInfo、内参、畸变或外参。组头时间取完整组中最新的映射采集时间；四个 Frame Header 使用同一选定时间，各相机原始/映射时间在组数组中保留。曝光字段是传感器寄存器快照，不是经物理校准的曝光开始时间。
+
+一次 DDS 接收得到整个组，无法只交付其中两张；best_effort 仍可能丢弃整个样本。CRC、组装、会话和有界队列处理也可能丢弃不完整或过期的组。
+
+## 在机载电脑上恢复图像
+
+NV12 是未压缩像素布局，不需要视频解压。每张图像的 UV 起点为：
+
+```text
+UV_offset = stride_y × height
+总字节数 = stride_y × height + stride_uv × (height / 2)
+```
+
+宽高为正偶数；按步长取行，不能假定始终无填充，也不能把 UV 当作完整尺寸的独立灰度图。
+
+### 灰度
+
+Y 本身就是 mono8 亮度平面。下游可包含 `orbvi_image_proc/nv12_view.hpp`，使用 `checked_y_view(group, camera)` 获取只读视图。视图持有原消息的 shared_ptr，不复制像素；异步算法必须保留视图，不能只保留裸指针。
+
+这是接收消息到算法之间的像素视图复用，不代表 USB、ROS 序列化与 DDS 整条链路零复制。
+
+### 彩色
+
+分别构造带实际步长的 Y 和 UV 视图后，用 OpenCV：
+
+```cpp
+cv::Mat y(frame.height, frame.width, CV_8UC1, y_data, frame.stride_y);
+cv::Mat uv(frame.height / 2, frame.width / 2, CV_8UC2, uv_data, frame.stride_uv);
+cv::Mat rgb;
+cv::cvtColorTwoPlane(y, uv, rgb, cv::COLOR_YUV2RGB_NV12);
+```
+
+上述为布局示意，y_data/uv_data 必须指向仍由原消息持有的有效数据。RGB 转换需要逐像素计算和输出内存，四路耗时必须在实际机载电脑上测量；不能给出未经测量的毫秒数。NV12 的 4:2:0 色度子采样不会因转换而恢复到原始完整色度分辨率。
+
+## 可选预览
+
+```bash
+ros2 launch orbvi_image_proc orbvi_nv12.launch.py publish_derived_images:=true
+```
+
+这会额外启动预览节点，在对应话题有订阅者时生成 `/orbvi/camN/image_mono`（mono8）和 `/orbvi/camN/image_color`（bgr8），N 为 0～3；不生成 CameraInfo。正式算法通常直接消费图像组，只转换需要的平面或相机。
+
+## 诊断与验收
+
+Diagnostics 包含 USB 速度/字节/重连/控制状态、CRC 与序号错误、队列积压及丢弃、图像尺寸编码、IMU 温度与样本序号、时间来源和同步代次。当前图像与 IMU 发布可靠性分别显示。
+
+实机检查四张图像的方向、色彩顺序、步长、完整组频率、IMU 连续性与外部授时切换，记录队列、CPU/内存/温度及断线恢复。ISP 时间戳是否对应原始 VIN 事件及真实曝光时刻，需另行验证。
+
+本地 NV12 测试覆盖布局、旋转、CRC、编码/解码、组装、生命周期和 BSP 模拟，不能代替真实 ISP、OpenCV、DDS 与持续吞吐验收。旧兼容探针订阅独立 image_raw，不适用于默认图像组验收。
+
+ROS 消息结构已变化，升级需一起重建消息包、接收端和订阅程序。USB 图像/时间布局见 [X5US 协议](X5US_V2_PROTOCOL.md)与[时间元数据](TIME_METADATA_PROTOCOL.md)。

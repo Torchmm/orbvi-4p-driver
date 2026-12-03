@@ -1,0 +1,82 @@
+orbvi_usb_ros:
+  ros__parameters:
+    transport:
+      mode: usb
+      replay_path: ""
+      replay_chunk_bytes: 1048576
+      replay_chunk_delay_ms: 0
+
+    usb:
+      vid: 13906
+      pids: [4182, 4181]
+      transfers: 8
+      transfer_size: 1048576
+      parser_queue_bytes: 67108864
+      reconnect_ms: 1000
+      bus_number: 0
+      device_address: 0
+      require_superspeed: true
+      control:
+        enabled: true
+        timeout_ms: 1000
+        lease_timeout_ms: 5000
+        keepalive_ms: 1000
+
+    uvc:
+      device: /dev/video0
+      buffers: 8
+      poll_timeout_ms: 250
+      reconnect_ms: 1000
+
+    queues:
+      image_groups: 2
+      image_bytes: 33554432
+      imu_samples: 4096
+
+    cameras:
+      transport: uvc-raw8
+      frame_ids:
+        - orbvi_camera0_optical_frame
+        - orbvi_camera1_optical_frame
+        - orbvi_camera2_optical_frame
+        - orbvi_camera3_optical_frame
+      image_topics:
+        - /orbvi/cam0/image_raw
+        - /orbvi/cam1/image_raw
+        - /orbvi/cam2/image_raw
+        - /orbvi/cam3/image_raw
+      # The board already rotates native 1088x1280 clockwise while constructing
+      # the 1280x1088 UVC payload. Do not rotate the Bayer mosaic a second time.
+      rotation_degrees: [0, 0, 0, 0]
+
+    imu:
+      topic: /orbvi/imu0
+      frame_id: orbvi_imu_frame
+
+    qos:
+      # Separate publishers: images best_effort, IMU reliable.
+      sensor_depth: 5
+
+    # Disabled by default because publishing this together with the four
+    # compatibility Image topics duplicates about 5.6 MB per group in DDS.
+    # Enable it for consumers that require all four images to arrive as one
+    # indivisible DDS sample.
+    four_camera_group:
+      enabled: false
+      topic: /orbvi/four_camera_group
+      frame_id: orbvi_four_camera_group
+      qos_depth: 2
+      reliability: best_effort
+
+    time:
+      selection_policy: device_or_board
+      maximum_sync_age_ms: 2500
+      maximum_estimated_error_ns: 5000000
+      maximum_timeline_jump_ms: 100
+      calibration_samples: 32
+      maximum_ros_steady_jump_ms: 100
+      maximum_delivery_residual_ms: 50
+
+    diagnostics:
+      topic: /orbvi/diagnostics
+      period_ms: 1000

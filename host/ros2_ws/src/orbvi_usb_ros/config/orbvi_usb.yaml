@@ -1,0 +1,89 @@
+orbvi_usb_ros:
+  ros__parameters:
+    transport:
+      mode: usb              # usb or replay
+      replay_path: ""        # explicit X5US v2 file; replay is never USB proof
+      replay_chunk_bytes: 1048576
+      replay_chunk_delay_ms: 0
+
+    usb:
+      vid: 13906             # 0x3652
+      pids: [4182, 4181]    # 0x1056, then 0x1055
+      # The real SuperSpeed URB matrix sustained 215.906933 MB/s with this
+      # layout, slightly above 32x256 KiB, at the same 8 MiB in-flight budget.
+      transfers: 8
+      transfer_size: 1048576
+      # libusb completion callbacks only copy into this bounded queue. X5US
+      # parsing runs on a separate worker so Bulk-IN requests are resubmitted
+      # without waiting for COBS/message processing.
+      parser_queue_bytes: 67108864
+      reconnect_ms: 1000
+      bus_number: 0         # 0 means any; set both selectors for multiple devices
+      device_address: 0
+      require_superspeed: true
+      control:
+        enabled: true       # START/KEEPALIVE/STOP over ff/58/35 Bulk OUT
+        timeout_ms: 1000
+        lease_timeout_ms: 5000
+        keepalive_ms: 1000
+
+    # The stable RAW10 profile keeps images in X5US Bulk. The product RAW8
+    # profile has its own orbvi_usb_raw8_uvc.yaml and changes only this field.
+    uvc:
+      device: /dev/video0
+      buffers: 8
+      poll_timeout_ms: 250
+      reconnect_ms: 1000
+
+    queues:
+      image_groups: 2
+      image_bytes: 33554432
+      imu_samples: 4096
+
+    cameras:
+      transport: x5us       # x5us or uvc-raw8
+      frame_ids:
+        - orbvi_camera0_optical_frame
+        - orbvi_camera1_optical_frame
+        - orbvi_camera2_optical_frame
+        - orbvi_camera3_optical_frame
+      image_topics:
+        - /orbvi/cam0/image_raw
+        - /orbvi/cam1/image_raw
+        - /orbvi/cam2/image_raw
+        - /orbvi/cam3/image_raw
+      # Additional host-side clockwise rotation. The X5US descriptor orientation
+      # describes pixels already stored on the wire and is never applied twice.
+      # The verified live wire descriptors are native 1088x1280 RGGB. Rotate
+      # clockwise to the required 1280x1088 GRBG ROS image coordinates.
+      rotation_degrees: [90, 90, 90, 90]
+
+    imu:
+      topic: /orbvi/imu0
+      frame_id: orbvi_imu_frame
+    qos:
+      # Separate publishers: images best_effort, IMU reliable.
+      sensor_depth: 5
+    image_group:
+      enabled: false
+      topic: /orbvi/image_group
+      qos_depth: 2
+      reliability: best_effort
+    four_camera_group:
+      enabled: false
+      topic: /orbvi/four_camera_group
+      frame_id: orbvi_four_camera_group
+      qos_depth: 2
+      reliability: best_effort
+    time:
+      # External time while locked, otherwise mapped board acquisition time.
+      selection_policy: device_or_board
+      maximum_sync_age_ms: 2500
+      maximum_estimated_error_ns: 5000000
+      maximum_timeline_jump_ms: 100
+      calibration_samples: 32
+      maximum_ros_steady_jump_ms: 100
+      maximum_delivery_residual_ms: 50
+    diagnostics:
+      topic: /orbvi/diagnostics
+      period_ms: 1000

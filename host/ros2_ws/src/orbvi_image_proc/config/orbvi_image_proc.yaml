@@ -1,0 +1,21 @@
+orbvi_bayer_converter:
+  ros__parameters:
+    input_topics:
+      - /orbvi/cam0/image_raw
+      - /orbvi/cam1/image_raw
+      - /orbvi/cam2/image_raw
+      - /orbvi/cam3/image_raw
+    mono_topics:
+      - /orbvi/cam0/image_mono
+      - /orbvi/cam1/image_mono
+      - /orbvi/cam2/image_mono
+      - /orbvi/cam3/image_mono
+    color_topics:
+      - /orbvi/cam0/image_color
+      - /orbvi/cam1/image_color
+      - /orbvi/cam2/image_color
+      - /orbvi/cam3/image_color
+    publish_mono: true
+    publish_color: true
+    lazy: true
+    qos_depth: 5

@@ -1,0 +1,27 @@
+uint8 STATE_UNSYNCED=0
+uint8 STATE_ACQUIRING=1
+uint8 STATE_LOCKED=2
+uint8 STATE_HOLDOVER=3
+uint8 STATE_INVALID=4
+
+string source_id
+uint8 source_domain
+uint8 target_domain
+uint8 state
+uint64 version
+uint64 session_id
+float64 scale
+float64 offset_ns
+float64 drift_ppm
+uint64 accepted_observations
+uint64 rejected_observations
+uint64 reset_count
+bool absolute_time_valid
+int64 last_observation_monotonic_ns
+uint64 residual_samples
+float64 residual_mean_ns
+float64 residual_standard_deviation_ns
+int64 residual_p95_absolute_ns
+int64 residual_p99_absolute_ns
+int64 residual_maximum_absolute_ns
+string status

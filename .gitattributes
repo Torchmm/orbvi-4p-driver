@@ -1,0 +1,11 @@
+* text=auto eol=lf
+
+*.so binary
+*.so.* binary
+*.a binary
+*.x5us binary
+*.raw binary
+*.raw10p binary
+
+# Preserve third-party SDK bytes exactly as supplied upstream.
+/board/vendor/** -text
