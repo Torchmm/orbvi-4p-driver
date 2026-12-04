@@ -554,6 +554,11 @@ class OrbviUsbNode final : public rclcpp::Node {
       if (image_group_reliability == "reliable") qos.reliable();
       else qos.best_effort();
       image_group_publisher_ = create_publisher<orbvi_usb_msgs::msg::ImageGroup>(image_group_topic, qos);
+      RCLCPP_INFO(
+          get_logger(),
+          "Fast DDS 配置提示：请在本电脑将共享内存段设置为 64 MiB；"
+          "发布端和独立接收端（算法、rosbag、预览）均应使用该配置。"
+          "建议配置路径 /etc/fastdds/fastdds.xml，设置方法见 host/README.md。");
     }
     aggregate_enabled_ =
         declare_parameter<bool>("four_camera_group.enabled", false);

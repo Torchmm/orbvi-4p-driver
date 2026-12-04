@@ -8,7 +8,7 @@ ros2 launch orbvi_image_proc orbvi_nv12.launch.py
 
 启动器使用 `orbvi_usb_ros/config/orbvi_usb_nv12.yaml`，只启动USB桥接节点。业务话题为 `/orbvi/image_group`、`/orbvi/imu0`、`/orbvi/diagnostics`。板端需预先选择nv12-bulk模式；默认10Hz触发由板端负责。
 
-当前 Jetson/Fast DDS 环境应先按 [大图像传输配置](../../../README.md#fast-dds-大图像传输配置)设置终端环境，发布、预览、录制和算法订阅进程均加载同一份 64 MiB SHM XML。启动器本身不强制覆盖调用者的 RMW 或 DDS 配置。
+当前 Jetson/Fast DDS 环境先按 [电脑一次性配置](../../../README.md#fast-dds-大图像传输配置)安装 `/etc/fastdds/fastdds.xml` 并设置运行用户的 `.bashrc`，发布、预览、录制和算法订阅进程统一继承 64 MiB SHM 环境。USB 节点启动时输出设置提示，launch 与节点不主动读取 XML 或修改环境。
 
 本包不估计位姿、不集成OKVIS或其他SLAM，也不提供CameraInfo或几何内外参。
 

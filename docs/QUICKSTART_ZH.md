@@ -177,20 +177,19 @@ sudo udevadm control --reload-rules
 
 ### 6.1 启动终端
 
+先完成 [电脑一次性 DDS 配置](../host/README.md#fast-dds-大图像传输配置)：安装 `/etc/fastdds/fastdds.xml`，在运行用户的 `~/.bashrc` 中设置环境。以下在新开的、已读取该 `.bashrc` 的 Bash 终端执行。节点启动时只提醒将 Fast DDS 设为 64 MiB，launch 和节点都不主动读取 XML 或修改环境。
+
 ```bash
 repo_dir="$HOME/orbvi-4p-driver"
 source /opt/ros/jazzy/setup.bash
 source "$repo_dir/host/ros2_ws/install/setup.bash"
 export ROS_DOMAIN_ID=0
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export FASTRTPS_DEFAULT_PROFILES_FILE="$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
-export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 ros2 launch orbvi_image_proc orbvi_nv12.launch.py
 ```
 
 默认只启动 USB→ROS2 接收节点，经 Bulk OUT 发 START/KEEPALIVE，正常退出发 STOP。不要同时运行第二个接收器、CLI 抓流工具或另一份相同 launch。
 
-上述 Fast DDS 64 MiB SHM 配置已在当前 Jetson 短测中将四目实际接收率从约 5.35 Hz 恢复到 10.03 Hz，仍有 1 组首末序号差额。它只配置传输容量，不改变图像 best_effort 或 IMU reliable；尚不能代替长期和录制验收。先检查 `df -h /dev/shm`，两个测试进程建议至少留 256 MiB 余量。源码 XML 可直接加载，重编后也会随 ROS 包安装。
+Fast DDS 64 MiB SHM 配置已在当前 Jetson 短测中将四目实际接收率从约 5.35 Hz 恢复到 10.03 Hz，仍有 1 组首末序号差额。它由电脑的进程环境指定给 Fast DDS，不改变图像 best_effort 或 IMU reliable；尚不能代替长期和录制验收。先检查 `df -h /dev/shm`，两个测试进程建议至少留 256 MiB 余量。
 
 ### 6.2 检查终端
 
@@ -201,9 +200,7 @@ repo_dir="$HOME/orbvi-4p-driver"
 source /opt/ros/jazzy/setup.bash
 source "$repo_dir/host/ros2_ws/install/setup.bash"
 export ROS_DOMAIN_ID=0
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export FASTRTPS_DEFAULT_PROFILES_FILE="$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
-export RMW_FASTRTPS_USE_QOS_FROM_XML=0
+printenv RMW_IMPLEMENTATION FASTRTPS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_FROM_XML
 ros2 topic list
 ros2 topic info /orbvi/image_group --verbose
 ros2 topic info /orbvi/imu0 --verbose
@@ -213,7 +210,7 @@ ros2 topic echo /orbvi/imu0 --once --qos-reliability reliable
 ros2 topic echo /orbvi/diagnostics --once
 ```
 
-录制、预览和算法程序也要在同样环境下启动。环境变量只影响新启动的进程，已经运行的发布端和订阅端需要分别重启加载；仅修改一个检查终端不会更新现有节点。固定部署时将 XML 路径改为 `/etc/orbvi/orbvi_fastdds_shm64.xml`。
+录制、预览和算法程序也从已读取同一用户 `.bashrc` 的终端启动，预期 XML 路径为 `/etc/fastdds/fastdds.xml`。环境变量只影响新启动的进程，已经运行的发布端和订阅端需要分别重启；节点的启动提醒不代表实际配置已生效。
 
 | 默认业务话题 | 类型 | 发布端 QoS | 检查内容 |
 | --- | --- | --- | --- |
@@ -299,19 +296,13 @@ colcon test-result --test-result-base "$host_build_root/build" --verbose
 
 参数参考 [colcon build](https://colcon.readthedocs.io/en/released/reference/verb/build.html)与[test](https://colcon.readthedocs.io/en/released/reference/verb/test.html)。不要对自定义路径直接套 host/build_ros.sh --test：该脚本测试阶段用默认工作区目录，不自动转发自定义路径。
 
-保留独立运行配置。首次安装可执行以下命令；下列 YAML/XML 已存在时先备份、比较，不覆盖现场设置：
+保留独立运行参数。首次安装可执行以下命令；YAML 已存在时先备份、比较，不覆盖现场设置。DDS 使用前面电脑统一安装的 `/etc/fastdds/fastdds.xml`：
 
 ```bash
 sudo install -d /etc/orbvi
 sudo install -m 0644 \
   "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_nv12.yaml" \
   /etc/orbvi/orbvi_usb_nv12.yaml
-sudo install -m 0644 \
-  "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml" \
-  /etc/orbvi/orbvi_fastdds_shm64.xml
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export FASTRTPS_DEFAULT_PROFILES_FILE=/etc/orbvi/orbvi_fastdds_shm64.xml
-export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 printf 'host_install=%s\n' "$host_install"
 ros2 pkg prefix orbvi_usb_ros
 ros2 launch orbvi_image_proc orbvi_nv12.launch.py \
@@ -338,16 +329,12 @@ sudo tee /usr/local/lib/orbvi/run-usb-ros.sh >/dev/null <<EOF
 set -e
 source /opt/ros/jazzy/setup.bash
 source "$host_install/setup.bash"
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export FASTRTPS_DEFAULT_PROFILES_FILE=/etc/orbvi/orbvi_fastdds_shm64.xml
-export RMW_FASTRTPS_USE_QOS_FROM_XML=0
-test -r "\$FASTRTPS_DEFAULT_PROFILES_FILE"
 exec ros2 launch orbvi_image_proc orbvi_nv12.launch.py config:=/etc/orbvi/orbvi_usb_nv12.yaml
 EOF
 sudo chmod 0755 /usr/local/lib/orbvi/run-usb-ros.sh
 ```
 
-检查脚本中的绝对路径确实为已验证安装目录，且第 8 节的 `/etc/orbvi/orbvi_fastdds_shm64.xml` 已安装。脚本显式加载 ROS 与 DDS 环境，不依赖 .bashrc 或 `/tmp` 临时配置。算法/录制进程在自己的启动入口加载同一 XML。
+检查脚本中的绝对路径确实为已验证安装目录。该脚本只加载 ROS 环境并启动 launch；下面的 systemd unit 负责传入电脑统一的 DDS 环境，不依赖 `.bashrc` 或 `/tmp` 临时文件。
 
 ### 9.2 安装和启用服务
 
@@ -366,6 +353,9 @@ User=$run_user
 SupplementaryGroups=plugdev
 Environment=ROS_DOMAIN_ID=0
 Environment=PYTHONUNBUFFERED=1
+Environment=RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+Environment=FASTRTPS_DEFAULT_PROFILES_FILE=/etc/fastdds/fastdds.xml
+Environment=RMW_FASTRTPS_USE_QOS_FROM_XML=0
 ExecStart=/usr/local/lib/orbvi/run-usb-ros.sh
 Restart=on-failure
 RestartSec=3
@@ -382,7 +372,7 @@ systemctl status orbvi-usb-ros.service --no-pager
 journalctl -u orbvi-usb-ros.service -n 100 --no-pager
 ```
 
-运行用户必须有 USB 权限，ROS_DOMAIN_ID 与算法/检查终端一致。服务不会继承当前终端手动设置的 RMW/DDS 环境；现场依赖这些变量时，应在 unit 中显式加入经过验证的配置。
+运行用户必须有 USB 权限，ROS_DOMAIN_ID 与算法/检查终端一致。systemd 不读取用户 `.bashrc`，所以 unit 显式设置上述三项 DDS 环境；启用前确认 `/etc/fastdds/fastdds.xml` 已按电脑配置步骤安装。其它算法/录制服务也在各自 unit 中设置相同环境。
 
 主机按配置尝试 USB 重连，但板端常驻服务和数据桥就绪后才能正常 START。systemctl active 仅证明进程存在，仍须检查日志和实际数据。服务启用后不要再手动运行第二份接收器。
 

@@ -24,10 +24,15 @@ The default NV12 profile publishes only these product topics:
 - `/orbvi/imu0`: IMU samples, reliable;
 - `/orbvi/diagnostics`: transport, queues, stream and timestamp status at 1 Hz.
 
-For the current Jetson/Fast DDS deployment, load
-`config/orbvi_fastdds_shm64.xml` through `FASTRTPS_DEFAULT_PROFILES_FILE` in both
-publisher and subscriber processes, using `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`
-and `RMW_FASTRTPS_USE_QOS_FROM_XML=0`. This retains UDP and uses a 64 MiB SHM
+For the current Jetson/Fast DDS deployment, install the sample
+`config/orbvi_fastdds_shm64.xml` as `/etc/fastdds/fastdds.xml` once and set
+`FASTRTPS_DEFAULT_PROFILES_FILE` to that path in the running user's `.bashrc`,
+along with `RMW_IMPLEMENTATION=rmw_fastrtps_cpp` and
+`RMW_FASTRTPS_USE_QOS_FROM_XML=0`. New interactive Bash terminals share this
+configuration; systemd services need explicit Environment entries.
+The bridge prints a 64 MiB setup reminder when ImageGroup is enabled. Neither
+the bridge nor its launch reads this XML or changes the environment itself;
+Fast DDS loads it from the process environment. This retains UDP and uses a 64 MiB SHM
 transport segment; application endpoint QoS still selects image best_effort and
 IMU reliable. See the [host startup steps](../../../README.md#fast-dds-大图像传输配置).
 The profile improved a user-reported 30-second raw subscriber test from about

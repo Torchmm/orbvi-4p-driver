@@ -9,16 +9,15 @@
 ```bash
 source /opt/ros/humble/setup.bash
 source "$HOME/orbvi-4p-driver/host/ros2_ws/install/setup.bash"
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export FASTRTPS_DEFAULT_PROFILES_FILE="$HOME/orbvi-4p-driver/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
-export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 ros2 pkg prefix orbvi_usb_ros
-printenv ROS_DOMAIN_ID RMW_IMPLEMENTATION ROS_LOCALHOST_ONLY FASTRTPS_DEFAULT_PROFILES_FILE
+printenv ROS_DOMAIN_ID RMW_IMPLEMENTATION ROS_LOCALHOST_ONLY FASTRTPS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_FROM_XML
 ```
 
 安装路径必须与运行节点使用的版本一致；若部署在 `/opt/orbvi/<版本>`，加载那个版本的 `setup.bash`。`ROS_DOMAIN_ID`、RMW 和 DDS 配置使用启动终端的相同值，不要只在检查终端改为 0。若加载环境时仍报 `yahboom_ws` 的 `.dsv` 错误，按 [干净环境恢复步骤](../host/README.md#humble-构建失败后的恢复)处理。
 
-以上使用当前 Jetson 已验证改善明显的 Fast DDS 64 MiB SHM 配置。固定部署将 XML 路径换为 `/etc/orbvi/orbvi_fastdds_shm64.xml`；原来使用 `/tmp/...test.xml` 的进程可在停止后改用持久路径重启。发布、录制、预览和算法订阅进程均加载同一配置，环境变量不会追溯更新运行中的进程。其它 RMW 场景应使用实际已验证的配置，不能把此 XML 用于 Cyclone DDS。
+先按 [电脑一次性 DDS 配置](../host/README.md#fast-dds-大图像传输配置)将 XML 放到 `/etc/fastdds/fastdds.xml`，在当前用户的 `.bashrc` 设置环境，再新开 Bash 终端。预期 RMW 为 `rmw_fastrtps_cpp`、XML 为该统一路径、`RMW_FASTRTPS_USE_QOS_FROM_XML=0`。节点启动时只打印设置 64 MiB 的提示，不主动读取 XML、设置环境或校验是否生效。
+
+发布、录制、预览和算法订阅进程均继承这套电脑配置，原来使用 `/tmp/...test.xml` 的进程应重启。systemd 服务按部署手册显式设置环境，不读取 `.bashrc`。其它 RMW 场景使用实际已验证的配置，不能把此 XML 用于 Cyclone DDS。
 
 ## 2. 检查话题类型和发布端 QoS
 

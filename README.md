@@ -42,20 +42,19 @@ NV12 默认配置只发布以下业务话题：
 
 板端不需要安装 ROS2；机载电脑不需要 X5 BSP。建议先手动联调成功，再配置两端开机启动。以下命令仅为已有环境的简要入口。
 
-目标环境为 Ubuntu 24.04、ROS2 Jazzy、OpenCV 和 libusb。ROS2 环境配置完成后，在仓库根目录执行：
+目标环境为 Ubuntu 24.04、ROS2 Jazzy、OpenCV 和 libusb。先按 [电脑一次性 DDS 配置](host/README.md#fast-dds-大图像传输配置)安装 `/etc/fastdds/fastdds.xml` 并设置运行用户的 `.bashrc`。在新开的终端加载 ROS2 后，于仓库根目录执行：
 
 ```bash
 source /opt/ros/jazzy/setup.bash
 bash ./host/build_ros.sh --test
 source host/ros2_ws/install/setup.bash
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
-export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 bash ./scripts/usb_device_acl.sh grant 3652:1056
 ros2 launch orbvi_image_proc orbvi_nv12.launch.py
 ```
 
-前提是板端已安装配套服务、选择 `nv12-bulk` 模式并具备有效 ISP tuning。仅启动主机 YAML 不会设置板端分辨率或帧率；USB2 还需放开默认的 SuperSpeed 检查，具体见 [机载端部署入口](host/README.md)。Ubuntu 22.04 / Humble 也先按该入口选择实际 ROS 环境，不要直接使用上面的 Jazzy 路径。
+配置一次后，该用户的新 Bash 终端统一继承。节点启动时仅提示发布和接收端设置 Fast DDS 64 MiB，不主动读取 XML 或更改环境；Fast DDS 根据电脑的进程环境加载配置。
+
+板端应已安装配套服务、选择 `nv12-bulk` 模式并具备有效 ISP tuning。仅启动主机 YAML 不会设置板端分辨率或帧率；USB2 还需放开默认的 SuperSpeed 检查，具体见 [机载端部署入口](host/README.md)。Ubuntu 22.04 / Humble 也先按该入口选择实际 ROS 环境，不要直接使用上面的 Jazzy 路径。
 
 板端只编译、不部署：
 

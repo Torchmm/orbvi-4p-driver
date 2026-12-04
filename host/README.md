@@ -100,20 +100,52 @@ bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD
 
 四目 960×816 NV12 每组约 4.7 MB。当前 Jetson 联调使用 Fast DDS，发布和订阅进程均加载 [64 MiB SHM 配置](ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml)。它保留 UDP，调整共享内存传输段，不修改图像 best_effort、IMU reliable 或板端采集参数。
 
-在已 source ROS 环境的**每个发布、录制、预览或算法订阅终端**执行，再启动对应程序：
+按下面方法在电脑上为当前运行用户配置一次，之后该用户新开的交互式 Bash 终端统一继承。节点启动时只输出设置 64 MiB 的提醒；节点和 launch 不读取指定路径、不设置环境变量，也不自动修改电脑配置，实际 XML 由 Fast DDS 根据进程环境加载。
+
+### 1. 安装统一 XML 文件
+
+在机载电脑执行。已有配置时先备份：
 
 ```bash
 repo_dir="$HOME/orbvi-4p-driver"
+sudo install -d -m 0755 /etc/fastdds
+if [ -e /etc/fastdds/fastdds.xml ]; then
+  sudo cp -a /etc/fastdds/fastdds.xml "/etc/fastdds/fastdds.xml.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+fi
+sudo install -m 0644 \
+  "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml" \
+  /etc/fastdds/fastdds.xml
+```
+
+### 2. 为当前用户设置环境
+
+执行 `nano ~/.bashrc`，在已有 ROS 环境设置之后的文件末尾加入以下内容，保留一份，替换之前指向 `/tmp` 或源码目录的同名 DDS 设置：
+
+```bash
+# ORBVI Fast DDS: 64 MiB shared-memory transport
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export FASTRTPS_DEFAULT_PROFILES_FILE="$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
+export FASTRTPS_DEFAULT_PROFILES_FILE=/etc/fastdds/fastdds.xml
 export RMW_FASTRTPS_USE_QOS_FROM_XML=0
-test -r "$FASTRTPS_DEFAULT_PROFILES_FILE"
+```
+
+如果之前还设置过 `FASTDDS_DEFAULT_PROFILES_FILE`，应一并移除旧值或改为同一 `/etc/fastdds/fastdds.xml`，避免不同版本读取到不同文件。
+
+### 3. 新开终端验证后启动
+
+新开 Bash 终端（或在当前交互终端执行 `source ~/.bashrc`），确认环境和文件：
+
+```bash
+printenv RMW_IMPLEMENTATION FASTRTPS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_FROM_XML
+test -r "$FASTRTPS_DEFAULT_PROFILES_FILE" && echo 'DDS XML readable'
+grep '<segment_size>' "$FASTRTPS_DEFAULT_PROFILES_FILE"
 df -h /dev/shm
 ```
 
-源码路径方式可在取得 XML 后直接使用，无需为此重新编译 C++。重新构建/安装时，该文件会随包安装到 `share/orbvi_usb_ros/config/`。固定部署可复制到 `/etc/orbvi/`，使用下文详细手册的 systemd 配置。
+预期依次看到 `rmw_fastrtps_cpp`、`/etc/fastdds/fastdds.xml`、`0`，以及 `67108864` 字节的段容量。发布、录制、预览和算法订阅程序都从这样的终端启动；已经运行的进程需要重启才会继承新环境。启动提醒本身不代表配置已生效，继续按话题手册检查接收结果。
 
-更改环境变量后须重启对应 ROS 进程；已经运行的进程不会重新读取。两个测试进程使用 64 MiB 段，建议 `/dev/shm` 至少留有 256 MiB 可用空间；同时运行更多进程需相应增加余量。不要将 `/tmp` 下的临时文件用作开机部署路径。关闭测试终端并重新打开原环境即可回到原配置；不需要重启板卡。
+`.bashrc` 用于当前用户的交互式非登录 Bash；SSH 登录 shell 是否继承，取决于 `.profile` 或 `.bash_profile` 是否读取它。若新登录后变量为空，可先 `source ~/.bashrc` 验证，再检查已有登录文件的读取语句，见 [Bash 启动文件说明](https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html)。
+
+其他用户需要各自配置；systemd 不依赖用户 `.bashrc`，服务环境按 [systemd 部署](../docs/QUICKSTART_ZH.md#9-可选机载电脑-systemd-自启动)显式设置，参见 [systemd 环境配置](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)。两个测试进程使用 64 MiB 段，建议 `/dev/shm` 至少留有 256 MiB 可用空间；更多进程需增加余量。
 
 ## USB3 运行
 
@@ -155,9 +187,6 @@ ros2 launch orbvi_image_proc orbvi_nv12.launch.py config:="$usb2_config"
 ```bash
 source /opt/ros/humble/setup.bash
 source "$HOME/orbvi-4p-driver/host/ros2_ws/install/setup.bash"
-export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export FASTRTPS_DEFAULT_PROFILES_FILE="$HOME/orbvi-4p-driver/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
-export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 ros2 topic list -t
 ros2 topic info /orbvi/image_group --verbose
 ros2 topic info /orbvi/imu0 --verbose
