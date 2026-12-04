@@ -36,7 +36,9 @@ NV12 默认配置只发布以下业务话题：
 | --- | --- |
 | 在 Linux 构建机编译板端，再用 ADB 部署到 X5 | [板端编译、打包、部署与回滚](docs/OPERATIONS.md) |
 | Windows USB 上位机编译、驱动、预览与录制 | [上位机说明](app/README.md) |
+| Jetson / Humble 首次编译与部署故障恢复 | [机载端简明部署入口](host/README.md) |
 | 在机载电脑安装依赖、编译 ROS2 并部署运行 | [机载电脑编译、USB 权限、固定目录安装与自启动](docs/QUICKSTART_ZH.md) |
+| 节点运行后确认话题和四目数据 | [ROS2 话题检查](docs/ROS2_TOPIC_CHECK.md) |
 
 板端不需要安装 ROS2；机载电脑不需要 X5 BSP。建议先手动联调成功，再配置两端开机启动。以下命令仅为已有环境的简要入口。
 
@@ -81,6 +83,7 @@ BUILD_DIR="$PWD/.build-all/board" bash ./board/build-board.sh
 | 文档 | 内容 |
 | --- | --- |
 | [机载电脑编译与部署](docs/QUICKSTART_ZH.md) | Ubuntu/ROS 安装、编译测试、USB 权限、运行、/opt 部署、systemd 与回退 |
+| [ROS2 话题检查](docs/ROS2_TOPIC_CHECK.md) | 类型/QoS、频率、四目 NV12 结构、IMU、时间戳、诊断与预览 |
 | [板端编译与部署](docs/OPERATIONS.md) | 交叉工具链/BSP、编译打包、ADB 安装、NV12/10Hz、授时、恢复与验收 |
 | [工程结构](docs/PROJECT_LAYOUT.md) | 源码归属、构建入口、脚本用途 |
 | [NV12 与 ROS2 消息](docs/nv12-transport.md) | 图像组、Y/RGB 使用、话题、QoS、诊断 |
@@ -92,6 +95,6 @@ BUILD_DIR="$PWD/.build-all/board" bash ./board/build-board.sh
 
 ## 验证边界
 
-本次已完成 Windows USB2、640×544/5 Hz 的四目预览、四路 MP4、同组 PNG 和 30 秒 IMU 连续性实测，共用协议/参数管理的 11 项测试通过。Linux/ROS2 目标机完整编译、话题发布、RGB 转换耗时、真实授时精度及更高带宽运行仍需机载端验收。
+本次已完成 Windows USB2、640×544/5 Hz 的四目预览、四路 MP4、同组 PNG 和 30 秒 IMU 连续性实测，共用协议/参数管理的 11 项测试通过。用户已确认 Jetson / Ubuntu 22.04 / Humble 上编译并启动 ROS2 节点；USB3、960×816 档约 39 秒诊断区间内，节点图像接收/发布约 10.00 Hz、IMU 约 1005.89 Hz，无新增协议或队列丢弃。下游实际接收完整性、画面内容、RGB 转换耗时、真实授时精度及更长时间运行仍按机载端检查手册验收。
 
 ROS 消息已移除 CameraInfo，`ImageFrame` 保留自己的 Header。升级时需一起重新编译消息包、接收节点和下游订阅程序。外部授时状态扩展也要求板端与主机版本匹配。

@@ -1,14 +1,20 @@
 # 机载电脑部署入口
 
-当前源码已具备 USB→ROS2 部署入口，需在机载电脑上重新编译。共用协议/参数测试和 Windows USB2 实机已通过；**机载 Linux/ROS2 完整构建及话题发布尚未实机验收**。不能把 Windows 验收结果当成 ROS2 已验证，也不能直接复制 Windows EXE 到 Jetson 运行。
+机载端已由用户在 **Jetson / Ubuntu 22.04 / ROS2 Humble** 上编译并成功启动节点。USB3、960×816 档约 39 秒诊断区间内，节点图像接收/发布约 **10.00 Hz**、IMU 约 **1005.89 Hz**，无新增协议或队列丢弃。检查方法及本次测频偏低的分析见 [话题检查手册](../docs/ROS2_TOPIC_CHECK.md)；节点计数不能代替下游订阅完整性验收。Windows USB2 数据链路已另行实测。
 
-机载端只需完整仓库的 `host/` 和 `protocol/`，不需要 X5 BSP，也不编译板端程序。首次建议直接同步本次更新的完整源码，不带其他机器的 build/install/log；只执行 `git pull` 不会取得尚未推送的本地改动。
+机载端构建依赖完整仓库中的 `host/` 和 `protocol/`，不需要 X5 BSP，也不编译板端程序。首次建议克隆完整仓库，不带其他机器的 build/install/log。
 
 首次安装建议直接克隆 Git 仓库：`git clone https://github.com/Torchmm/orbvi-4p-driver.git "$HOME/orbvi-4p-driver"`。已有同名目录时先检查是否为 Git 仓库，ZIP 解压/未带 `.git` 的复制目录不能执行 `git pull`，按下面的非 Git 目录恢复步骤处理。
 
 ## 编译
 
-命令在机载电脑的 Ubuntu Bash 终端执行。按实际系统安装对应 ROS2：[Ubuntu 22.04 / Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)、[Ubuntu 24.04 / Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html)。以下两种组合均需在目标机完成编译测试。
+命令在机载电脑的 Ubuntu Bash 终端执行。按实际系统安装对应 ROS2：[Ubuntu 22.04 / Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)、[Ubuntu 24.04 / Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html)。已经成功运行的安装无需为检查话题重新编译。
+
+首次构建建议先进入干净 Bash，避免 Jetson 原有 `yahboom_ws` 等工作区污染环境。执行下面一行后，在新出现的 shell 中继续；退出这个 shell 用 `exit`：
+
+```bash
+env -i HOME="$HOME" USER="$USER" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 TERM="${TERM:-xterm}" bash --noprofile --norc
+```
 
 ```bash
 cd "$HOME/orbvi-4p-driver"
@@ -31,11 +37,24 @@ sudo apt install -y "ros-$ros_distro-ament-cmake" "ros-$ros_distro-ament-cmake-g
 bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release && source "$repo_dir/host/ros2_ws/install/setup.bash"
 ```
 
-`ROS_SETUP` 必须导出给构建脚本；没有指定时脚本默认 Jazzy。构建、测试都成功后再运行。消息结构已更新，旧消息包和下游订阅程序也要重新编译。
+`ROS_SETUP` 必须导出给构建脚本；没有指定时脚本默认 Jazzy。以上步骤遇到错误先停止处理，不继续 source 安装结果。构建、测试都成功后再运行。消息结构已更新，旧消息包和下游订阅程序也要重新编译。
 
 上述 Ubuntu apt 命令显式安装了当前工程各 `package.xml` 的外部依赖；不要求 rosdep 下载成功后才能调用 CMake。网络可用时，可另外用 `rosdep init/update/install` 校验依赖；若访问 `raw.githubusercontent.com` 超时，先使用上述 apt 路径，不要把 rosdep 的网络错误误认为源码编译错误。
 
 ## Humble 构建失败后的恢复
+
+本次部署遇到的问题及对应处理：
+
+| 报错 | 原因与处理 |
+| --- | --- |
+| `rosdep init` / `raw.githubusercontent.com` SSL 超时 | 下载依赖索引失败；使用上面的显式 apt 依赖清单后构建，网络恢复后再运行 rosdep 校验 |
+| `fatal: not a git repository` | 当前目录来自 ZIP 或复制时缺少 `.git`；按下方步骤保留目录后重新 clone，不能直接 pull，也不要用 `git init` 代替更新 |
+| `target_link_libraries` plain / keyword 混用 | 旧源码的 Humble ament 调用不兼容；[修复 2cf8cff](https://github.com/Torchmm/orbvi-4p-driver/commit/2cf8cff2dab1c773bd4b6fa3e8f6fc17b1e4cbee)已统一 PUBLIC 链接方式，更新源码后重编 |
+| `const rclcpp::Clock ... discards qualifiers` | 旧源码通过 const Clock 调用 now；[修复 30e17c5](https://github.com/Torchmm/orbvi-4p-driver/commit/30e17c5b4f594b851e21b613b9f8ae79baf101a0)同时修改 USB 节点和兼容授时节点，更新源码后重编，不加 `-fpermissive` |
+| `yahboom_ws/.../ament_prefix_path.dsv` 缺少分号 | 继承了旧工作区，或旧生成的 setup 记录了该路径；使用干净 shell，并备份本工程 build/install/log 后重编 |
+| 找 `/opt/ros/jazzy/setup.bash`，实际只有 Humble | 构建脚本未取得 `ROS_SETUP`；执行 `export ROS_SETUP=/opt/ros/humble/setup.bash` |
+| 脚本 `Permission denied` | 本页统一用 `bash ./host/build_ros.sh` 和 `bash ./scripts/...`，不依赖复制目录中的可执行位 |
+| `set: ... pipefail` / 带 `$'\r'` 的错误 | 旧复制目录含 Windows CRLF；只转换出错脚本的行尾，例如 `sed -i 's/\r$//' host/build_ros.sh`；新 Git 仓库已通过 `.gitattributes` 固定 LF |
 
 若 `git pull` 显示 `fatal: not a git repository`，还没有取得最新修复。先保留旧目录，再克隆到原来的标准路径。以下命令应逐行执行；克隆失败时不要继续编译：
 
@@ -75,7 +94,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL=2
 bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release && source "$repo_dir/host/ros2_ws/install/setup.bash"
 ```
 
-先完成上一节 apt 依赖安装。`git pull` 若因本地改动失败，先处理该报错再继续；构建失败时不应 source 新旧 ORBVI 安装目录。这个过程不修改 X5 固件或板端保存参数。
+先完成上一节 apt 依赖安装。此处 `git pull` 仅适用于已有 `.git` 的正常仓库；若因本地改动或网络失败，先处理该报错再继续。构建失败时不应 source 新旧 ORBVI 安装目录。这个过程不修改 X5 固件或板端保存参数。
 
 ## USB3 运行
 
@@ -112,17 +131,22 @@ ros2 launch orbvi_image_proc orbvi_nv12.launch.py config:="$usb2_config"
 
 ## 部署后检查
 
-另开终端，source 同一 ROS 基础环境和本次 `host/ros2_ws/install/setup.bash`：
+保持接收节点运行，另开终端，加载同一 ROS 环境。以当前 Humble 工作区安装为例；若启动终端设置了 `ROS_DOMAIN_ID`、RMW 等变量，检查终端也使用相同值：
 
 ```bash
+source /opt/ros/humble/setup.bash
+source "$HOME/orbvi-4p-driver/host/ros2_ws/install/setup.bash"
+ros2 topic list -t
 ros2 topic info /orbvi/image_group --verbose
 ros2 topic info /orbvi/imu0 --verbose
-ros2 topic hz /orbvi/image_group
-ros2 topic hz /orbvi/imu0
-ros2 topic echo /orbvi/diagnostics
+ros2 topic echo /orbvi/image_group --once --field header --qos-reliability best_effort
+ros2 topic echo /orbvi/imu0 --once --qos-reliability reliable
+ros2 topic echo /orbvi/diagnostics --once
 ```
 
-低带宽档应约 5 组/秒，IMU 约 1000 条/秒；话题命令的速率还受订阅器和 DDS 影响，应同时查看诊断及板端日志。默认业务话题仅为 `/orbvi/image_group`、`/orbvi/imu0`、`/orbvi/diagnostics`；无 CameraInfo、内外参或独立图像话题。图像组含完整四路 NV12，可读取 Y 或转换 RGB/BGR。
+再分别执行 `ros2 topic hz /orbvi/image_group`、`ros2 topic hz /orbvi/imu0`，每项观察约 20 秒，Ctrl+C 结束当前检查后再执行下一项；不要退出采集终端。低带宽档应约 5 组/秒，默认档约 10 组/秒，IMU 约 1000 条/秒。Humble 的 `topic hz` 不添加 `--qos-reliability` 参数。
+
+默认业务话题仅为 `/orbvi/image_group`、`/orbvi/imu0`、`/orbvi/diagnostics`；无 CameraInfo、内外参或独立图像话题。完整四路 NV12 的尺寸、字节数、时间标志、USB2 诊断解读和可选画面预览，按 [ROS2 话题检查手册](../docs/ROS2_TOPIC_CHECK.md)逐项检查；不要持续 echo 图像像素数组。
 
 ## 其他入口
 

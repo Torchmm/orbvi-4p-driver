@@ -218,4 +218,4 @@ bash ./scripts/board_service_ctl.sh --serial "$serial" status
 
 本次已实测 X5 开机服务，以及 Windows USB2 的 640×544/5 Hz 四目预览、四路 MP4、同组 PNG、30 秒 IMU 序号连续和参数/授时状态查询。已修复首图前控制应答等待、NV12 输出缓冲释放和图像后批量 IMU 会话 ID 绑定。
 
-机载 Linux/ROS2 尚须完整编译及实机验收。重新编译消息包、节点和下游程序，检查 `/orbvi/image_group`、`/orbvi/imu0`、`/orbvi/diagnostics`；图像 best_effort、IMU reliable。外部 PPS/RMC 锁定、更高图像档位与长时间运行须单独验证。
+用户已确认 Jetson / Ubuntu 22.04 / Humble 上编译并启动 ROS2 节点；实际话题内容、频率与持续性仍按 [机载端话题检查](ROS2_TOPIC_CHECK.md)验收。检查 `/orbvi/image_group`、`/orbvi/imu0`、`/orbvi/diagnostics`，图像 best_effort、IMU reliable；升级消息定义时，下游程序也需重编译。外部 PPS/RMC 锁定、更高图像档位与长时间运行须单独验证。

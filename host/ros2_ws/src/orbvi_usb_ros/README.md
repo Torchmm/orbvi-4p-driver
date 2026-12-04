@@ -8,7 +8,7 @@ published or embedded in messages.
 
 ## NV12 startup and topics
 
-Build with `./host/build_ros.sh --test`, source `host/ros2_ws/install/setup.bash`,
+Build with `bash ./host/build_ros.sh --test`, source `host/ros2_ws/install/setup.bash`,
 and run:
 
 ```sh
@@ -58,6 +58,11 @@ policies. Device policies reject simulation time. See
 Portable checks are in `host/tests/native/`. ROS message serialization, replay
 and topic tests require Linux/ROS2. Real ISP timestamp identity, RGB conversion
 latency and sustained USB/DDS performance require hardware acceptance.
+
+The user has confirmed build and node startup on Jetson / Ubuntu 22.04 / Humble.
+See the [deployment recovery guide](../../../README.md) for the encountered
+Humble build issues and [topic acceptance steps](../../../../docs/ROS2_TOPIC_CHECK.md)
+for types/QoS, rates, four-frame NV12 structure, timestamps and diagnostics.
 
 See [NV12 transport](../../../../docs/nv12-transport.md) for wire layout,
 launch options and read-only Y view lifetime.

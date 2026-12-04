@@ -2,7 +2,7 @@
 
 本文覆盖 Ubuntu 环境准备、ROS2 编译、USB 权限、手动运行、固定目录部署和可选 systemd 自启动。板端安装见 [板端编译与部署](OPERATIONS.md)。当前默认只发布四目 NV12 图像组、IMU 和诊断，不提供 CameraInfo 或相机内外参。
 
-**首次联调先看 [机载端简明部署入口](../host/README.md)**：包含 Humble/Jazzy 环境选择和当前 USB2 低带宽步骤。本文后续命令以 Ubuntu 24.04 / Jazzy 为例；不要将该 ROS 路径直接用于 Ubuntu 22.04 / Humble。当前已验证 Windows USB2 数据链路，共用协议测试通过；目标机 ROS2 完整编译与实际话题发布仍须验证。
+**首次联调先看 [机载端简明部署入口](../host/README.md)**：包含当前 Jetson / Ubuntu 22.04 / Humble 的依赖清单、构建报错恢复和 USB2 低带宽步骤。用户已确认在该机载环境编译并启动节点；实际数据发布按 [话题检查手册](ROS2_TOPIC_CHECK.md)验收。本文后续固定部署示例采用 Ubuntu 24.04 / Jazzy，不要将该 ROS 路径直接用于 Humble。
 
 ## 1. 执行位置和部署方式
 
@@ -200,7 +200,9 @@ ros2 topic list
 ros2 topic info /orbvi/image_group --verbose
 ros2 topic info /orbvi/imu0 --verbose
 ros2 param get /orbvi_usb_ros time.selection_policy
-ros2 topic echo /orbvi/diagnostics
+ros2 topic echo /orbvi/image_group --once --field header --qos-reliability best_effort
+ros2 topic echo /orbvi/imu0 --once --qos-reliability reliable
+ros2 topic echo /orbvi/diagnostics --once
 ```
 
 | 默认业务话题 | 类型 | 发布端 QoS | 检查内容 |
@@ -212,6 +214,8 @@ ros2 topic echo /orbvi/diagnostics
 ROS 还可能出现 rosout、parameter_events，它们不属于三个业务话题。默认没有 CameraInfo 或独立图像话题。算法订阅 ImageGroup 使用 best_effort，订阅 IMU 使用 reliable。
 
 时间策略应为 device_or_board。没有外部输入时，映射准备好后继续发布板端采集时间；外部锁定时跟随，失锁后回退。预热/映射重建期间可能暂时丢样，诊断存在不等于图像和 IMU 已正常发布。不要持续 echo 完整图像数组来判断性能。
+
+分别执行 `ros2 topic hz /orbvi/image_group` 和 `ros2 topic hz /orbvi/imu0`，每项观察约 20 秒，Ctrl+C 结束该项。完整的四目尺寸/字节数检查、授时标志、USB2 诊断解读和画面预览见 [话题检查手册](ROS2_TOPIC_CHECK.md)。仅进程启动或话题存在不算数据验收通过。
 
 ### 6.3 退出
 
@@ -233,13 +237,19 @@ ros2 launch orbvi_image_proc orbvi_nv12.launch.py \
 
 正式运行保持 cameras.publish_individual=false、image_group.enabled=true、image_group.reliability=best_effort、time.selection_policy=device_or_board。帧率由板端保存参数或服务默认 GPIO 配置控制，主机订阅器/诊断周期不会改变采集频率。
 
-仅显示调试需要独立图像时，先退出默认 launch，再显式启用：
+接收节点已经运行时，推荐另开相同 ROS 环境终端，只运行订阅现有图像组的转换节点：
+
+```bash
+ros2 run orbvi_image_proc orbvi_nv12_receiver
+```
+
+无需重启采集，不要再启动第二份 USB 接收器。或者先退出原 launch，重新启动时显式启用转换：
 
 ```bash
 ros2 launch orbvi_image_proc orbvi_nv12.launch.py publish_derived_images:=true
 ```
 
-预览节点有对应订阅者时才发布 `/orbvi/camN/image_mono` 和 `/orbvi/camN/image_color`，N=0～3，分别为 mono8 和 bgr8；仍无 CameraInfo。正式算法可直接从组中读取四张 Y 图或转换 RGB/BGR，不必开启预览。NV12 无视频解码步骤，目标机颜色转换耗时仍需实测，详见 [NV12 与消息说明](nv12-transport.md)。
+重新 launch 时继续传入原来的 `config:=...`，特别是 USB2 配置，避免恢复默认 USB3 要求。预览节点有对应订阅者时才发布 `/orbvi/camN/image_mono` 和 `/orbvi/camN/image_color`，N=0～3，分别为 mono8 和 bgr8；仍无 CameraInfo。显示工具订阅使用 Best Effort，具体操作见 [画面预览](ROS2_TOPIC_CHECK.md#7-可选查看四目画面)。正式算法可直接从组中读取四张 Y 图或转换 RGB/BGR，不必开启预览。NV12 无视频解码步骤，目标机颜色转换耗时仍需实测，详见 [NV12 与消息说明](nv12-transport.md)。
 
 ## 8. 固定安装到 /opt/orbvi：正式部署
 
@@ -376,13 +386,17 @@ sudo systemctl disable --now orbvi-usb-ros.service
 | 现象 | 处理 |
 | --- | --- |
 | 找不到 ament/ROS setup | 安装 Jazzy，检查 /opt/ros/jazzy/setup.bash |
+| Humble 构建脚本却找 Jazzy | 显式导出 `ROS_SETUP=/opt/ros/humble/setup.bash`，按实际 ROS 版本加载环境 |
+| `fatal: not a git repository` | ZIP/复制目录不能 pull；先保留原目录再 clone，不使用 git init 代替更新，见简明入口 |
 | `target_link_libraries` 混用 keyword/plain | 更新包含 `orbvi_time_sync_core` ament PUBLIC 修复的源码后重新配置构建 |
+| `const rclcpp::Clock ... discards qualifiers` | 更新同时修复 USB/授时两个节点的源码（30e17c5 起），const 辅助函数使用 `this->now()` |
 | `rosdep init` SSL handshake timeout | GitHub raw 下载超时，使用简明入口列出的 Ubuntu apt 依赖；不改 TLS 校验设置 |
 | source 提示旧工作区 `.dsv` 格式错误 | 从干净 shell 重新构建，避免继承或加载旧 underlay，见 Humble 恢复步骤 |
 | 找不到 orbvi_usb_ros | 检查构建与 source，使用 ros2 pkg prefix 排除旧环境 |
 | 找不到 protocol | 保持完整仓库结构，不只复制 ROS src |
 | USB access denied | ACL/plugdev、udev 是否生效；重插后临时权限是否已丢失 |
 | USB busy/claim 失败 | 退出第二份 ROS/CLI 接收器，检查接口占用 |
+| 允许 USB2 后诊断仍提示 below SuperSpeed | 当前诊断仍按 USB3 判断等级；结合 connected、require_superspeed、实际频率和发布计数检查，见话题手册 |
 | 有诊断、无图像 | 检查板端 streaming、模式/tuning/触发、时间映射和错误计数 |
 | 无彩色/mono/CameraInfo | 默认仅图像组，预览才有独立图像；当前不提供 CameraInfo |
 | 图像无回调 | 订阅使用 best_effort，可靠订阅无法匹配 best_effort 发布端 |
