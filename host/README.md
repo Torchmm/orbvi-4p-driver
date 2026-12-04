@@ -4,6 +4,8 @@
 
 机载端只需完整仓库的 `host/` 和 `protocol/`，不需要 X5 BSP，也不编译板端程序。首次建议直接同步本次更新的完整源码，不带其他机器的 build/install/log；只执行 `git pull` 不会取得尚未推送的本地改动。
 
+首次安装建议直接克隆 Git 仓库：`git clone https://github.com/Torchmm/orbvi-4p-driver.git "$HOME/orbvi-4p-driver"`。已有同名目录时先检查是否为 Git 仓库，ZIP 解压/未带 `.git` 的复制目录不能执行 `git pull`，按下面的非 Git 目录恢复步骤处理。
+
 ## 编译
 
 命令在机载电脑的 Ubuntu Bash 终端执行。按实际系统安装对应 ROS2：[Ubuntu 22.04 / Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)、[Ubuntu 24.04 / Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html)。以下两种组合均需在目标机完成编译测试。
@@ -34,6 +36,17 @@ bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD
 上述 Ubuntu apt 命令显式安装了当前工程各 `package.xml` 的外部依赖；不要求 rosdep 下载成功后才能调用 CMake。网络可用时，可另外用 `rosdep init/update/install` 校验依赖；若访问 `raw.githubusercontent.com` 超时，先使用上述 apt 路径，不要把 rosdep 的网络错误误认为源码编译错误。
 
 ## Humble 构建失败后的恢复
+
+若 `git pull` 显示 `fatal: not a git repository`，还没有取得最新修复。先保留旧目录，再克隆到原来的标准路径。以下命令应逐行执行；克隆失败时不要继续编译：
+
+```bash
+cd "$HOME"
+backup_repo="$HOME/orbvi-4p-driver-backup-$(date -u +%Y%m%dT%H%M%SZ)"
+test ! -e "$backup_repo" && mv -- "$HOME/orbvi-4p-driver" "$backup_repo"
+git clone https://github.com/Torchmm/orbvi-4p-driver.git "$HOME/orbvi-4p-driver"
+```
+
+只有“not a git repository”这一情形才执行上述目录备份。旧源码、配置和构建结果都在 `backup_repo` 中，不会删除。新克隆没有旧构建目录，之后无需再备份 build/install/log，也不要复制旧 install；执行本页编译步骤即可。板端程序和保存参数不受影响。
 
 `orbvi_time_sync_core` 的 `target_link_libraries` 混用 plain/keyword 报错已修复，先取得该修复。如果最后还出现 `yahboom_ws/.../ament_prefix_path.dsv` 错误，说明加载到了旧工作区；不要修改 `/opt/ros` 或旧工程的文件。进入不继承旧 ROS 环境的 Bash：
 
