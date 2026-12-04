@@ -22,18 +22,45 @@ ros_distro=humble
 export ROS_SETUP="/opt/ros/$ros_distro/setup.bash"
 test -r "$ROS_SETUP"
 source "$ROS_SETUP"
+export CMAKE_BUILD_PARALLEL_LEVEL=2
 sudo apt update
-sudo apt install -y build-essential cmake pkg-config libusb-1.0-0-dev libopencv-dev acl usbutils python3-colcon-common-extensions python3-rosdep "ros-$ros_distro-ament-cmake-gtest" "ros-$ros_distro-rosidl-default-generators"
-if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
-  sudo rosdep init
-fi
-rosdep update
-rosdep install --from-paths host/ros2_ws/src --ignore-src -r -y --rosdistro "$ros_distro"
-bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release
-source "$repo_dir/host/ros2_ws/install/setup.bash"
+sudo apt install -y build-essential cmake pkg-config libusb-1.0-0-dev libopencv-dev acl usbutils python3-colcon-common-extensions python3-rosdep
+sudo apt install -y "ros-$ros_distro-ament-cmake" "ros-$ros_distro-ament-cmake-gtest" "ros-$ros_distro-rosidl-default-generators" "ros-$ros_distro-rosidl-default-runtime" "ros-$ros_distro-diagnostic-msgs" "ros-$ros_distro-sensor-msgs" "ros-$ros_distro-std-msgs" "ros-$ros_distro-rclcpp" "ros-$ros_distro-rclcpp-components" "ros-$ros_distro-rclpy" "ros-$ros_distro-ament-index-python" "ros-$ros_distro-launch" "ros-$ros_distro-launch-ros" "ros-$ros_distro-rmw-fastrtps-cpp"
+bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release && source "$repo_dir/host/ros2_ws/install/setup.bash"
 ```
 
 `ROS_SETUP` 必须导出给构建脚本；没有指定时脚本默认 Jazzy。构建、测试都成功后再运行。消息结构已更新，旧消息包和下游订阅程序也要重新编译。
+
+上述 Ubuntu apt 命令显式安装了当前工程各 `package.xml` 的外部依赖；不要求 rosdep 下载成功后才能调用 CMake。网络可用时，可另外用 `rosdep init/update/install` 校验依赖；若访问 `raw.githubusercontent.com` 超时，先使用上述 apt 路径，不要把 rosdep 的网络错误误认为源码编译错误。
+
+## Humble 构建失败后的恢复
+
+`orbvi_time_sync_core` 的 `target_link_libraries` 混用 plain/keyword 报错已修复，先取得该修复。如果最后还出现 `yahboom_ws/.../ament_prefix_path.dsv` 错误，说明加载到了旧工作区；不要修改 `/opt/ros` 或旧工程的文件。进入不继承旧 ROS 环境的 Bash：
+
+```bash
+env -i HOME="$HOME" USER="$USER" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 TERM="${TERM:-xterm}" bash --noprofile --norc
+```
+
+在这个新 shell 中执行。先备份本工程旧的构建/安装目录，避免生成的 setup 继续引用 `yahboom_ws`；不移动源码：
+
+```bash
+cd "$HOME/orbvi-4p-driver"
+repo_dir="$PWD"
+git pull --ff-only
+backup_dir="$repo_dir/.build-all/ros-env-backup/$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$backup_dir"
+for name in build install log; do
+  if [ -e "$repo_dir/host/ros2_ws/$name" ]; then
+    mv "$repo_dir/host/ros2_ws/$name" "$backup_dir/$name"
+  fi
+done
+export ROS_SETUP=/opt/ros/humble/setup.bash
+source "$ROS_SETUP"
+export CMAKE_BUILD_PARALLEL_LEVEL=2
+bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release && source "$repo_dir/host/ros2_ws/install/setup.bash"
+```
+
+先完成上一节 apt 依赖安装。`git pull` 若因本地改动失败，先处理该报错再继续；构建失败时不应 source 新旧 ORBVI 安装目录。这个过程不修改 X5 固件或板端保存参数。
 
 ## USB3 运行
 

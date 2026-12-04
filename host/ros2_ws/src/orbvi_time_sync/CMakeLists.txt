@@ -42,7 +42,8 @@ target_include_directories(orbvi_time_sync_core
 # absent from the installed core interface, whose public API is ROS-only.
 target_link_libraries(orbvi_time_sync_core PUBLIC
   $<BUILD_INTERFACE:orbvi_clock_sync>)
-ament_target_dependencies(orbvi_time_sync_core diagnostic_msgs)
+# Match the keyword signature above; ament otherwise uses plain linking.
+ament_target_dependencies(orbvi_time_sync_core PUBLIC diagnostic_msgs)
 target_compile_options(orbvi_time_sync_core PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(orbvi_time_sync_node src/orbvi_time_sync_node.cpp)

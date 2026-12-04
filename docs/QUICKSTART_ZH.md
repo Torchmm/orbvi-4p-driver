@@ -96,18 +96,17 @@ rosdep update
 rosdep install --from-paths host/ros2_ws/src --ignore-src -r -y --rosdistro jazzy
 ```
 
-rosdep update 用普通用户执行。安装失败时先处理缺失项，依赖解析失败不能视为安装完成。
+rosdep update 用普通用户执行。若 `rosdep init/update` 因访问 `raw.githubusercontent.com` 超时失败，可按 [简明部署入口的显式 apt 依赖清单](../host/README.md#编译)安装当前工程依赖，再继续构建。网络失败与 CMake 编译错误应分别处理，不能把失败的 rosdep 命令算作依赖校验成功。
 
 ## 4. 编译与软件测试
 
-打开没有 source 旧 ORBVI 安装目录的新终端，在仓库根目录执行：
+打开没有 source 旧工作区的新终端，在仓库根目录执行。若 `.bashrc` 自动 source 其他工作区，或出现 `yahboom_ws/.../ament_prefix_path.dsv` 错误，先按 [Humble 恢复步骤](../host/README.md#humble-构建失败后的恢复)进入干净环境并备份旧构建目录。
 
 ```bash
 repo_dir="$HOME/orbvi-4p-driver"
 cd "$repo_dir"
 source /opt/ros/jazzy/setup.bash
-bash ./host/build_ros.sh --test --cmake-args -DCMAKE_BUILD_TYPE=Release
-source "$repo_dir/host/ros2_ws/install/setup.bash"
+bash ./host/build_ros.sh --test --cmake-args -DCMAKE_BUILD_TYPE=Release && source "$repo_dir/host/ros2_ws/install/setup.bash"
 ros2 pkg prefix orbvi_usb_msgs
 ros2 pkg prefix orbvi_usb_ros
 ros2 pkg prefix orbvi_image_proc
@@ -377,6 +376,9 @@ sudo systemctl disable --now orbvi-usb-ros.service
 | 现象 | 处理 |
 | --- | --- |
 | 找不到 ament/ROS setup | 安装 Jazzy，检查 /opt/ros/jazzy/setup.bash |
+| `target_link_libraries` 混用 keyword/plain | 更新包含 `orbvi_time_sync_core` ament PUBLIC 修复的源码后重新配置构建 |
+| `rosdep init` SSL handshake timeout | GitHub raw 下载超时，使用简明入口列出的 Ubuntu apt 依赖；不改 TLS 校验设置 |
+| source 提示旧工作区 `.dsv` 格式错误 | 从干净 shell 重新构建，避免继承或加载旧 underlay，见 Humble 恢复步骤 |
 | 找不到 orbvi_usb_ros | 检查构建与 source，使用 ros2 pkg prefix 排除旧环境 |
 | 找不到 protocol | 保持完整仓库结构，不只复制 ROS src |
 | USB access denied | ACL/plugdev、udev 是否生效；重插后临时权限是否已丢失 |
