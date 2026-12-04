@@ -84,7 +84,6 @@ bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD
 ```bash
 lsusb
 lsusb -t
-bash ./scripts/usb_device_acl.sh grant 3652:1056
 ros2 launch orbvi_image_proc orbvi_nv12.launch.py
 ```
 
