@@ -1,6 +1,6 @@
 # 机载电脑部署入口
 
-机载端已由用户在 **Jetson / Ubuntu 22.04 / ROS2 Humble** 上编译并成功启动节点。USB3、960×816 档约 39 秒诊断区间内，节点图像接收/发布约 **10.00 Hz**、IMU 约 **1005.89 Hz**，无新增协议或队列丢弃。检查方法及本次测频偏低的分析见 [话题检查手册](../docs/ROS2_TOPIC_CHECK.md)；节点计数不能代替下游订阅完整性验收。Windows USB2 数据链路已另行实测。
+机载端已由用户在 **Jetson / Ubuntu 22.04 / ROS2 Humble** 上编译并成功启动节点。USB3、960×816 档节点接收/发布约 **10 Hz**，但默认 Fast DDS 配置下实际订阅仅约 5.35 Hz；采用下面的 64 MiB 共享内存传输配置后，约 30 秒实测恢复至 **10.03 Hz**，首末序号覆盖差额仍为 1 组，尚未完成长期零丢组验收。检查方法及实测边界见 [话题检查手册](../docs/ROS2_TOPIC_CHECK.md)。
 
 机载端构建依赖完整仓库中的 `host/` 和 `protocol/`，不需要 X5 BSP，也不编译板端程序。首次建议克隆完整仓库，不带其他机器的 build/install/log。
 
@@ -96,6 +96,25 @@ bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD
 
 先完成上一节 apt 依赖安装。此处 `git pull` 仅适用于已有 `.git` 的正常仓库；若因本地改动或网络失败，先处理该报错再继续。构建失败时不应 source 新旧 ORBVI 安装目录。这个过程不修改 X5 固件或板端保存参数。
 
+## Fast DDS 大图像传输配置
+
+四目 960×816 NV12 每组约 4.7 MB。当前 Jetson 联调使用 Fast DDS，发布和订阅进程均加载 [64 MiB SHM 配置](ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml)。它保留 UDP，调整共享内存传输段，不修改图像 best_effort、IMU reliable 或板端采集参数。
+
+在已 source ROS 环境的**每个发布、录制、预览或算法订阅终端**执行，再启动对应程序：
+
+```bash
+repo_dir="$HOME/orbvi-4p-driver"
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE="$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
+export RMW_FASTRTPS_USE_QOS_FROM_XML=0
+test -r "$FASTRTPS_DEFAULT_PROFILES_FILE"
+df -h /dev/shm
+```
+
+源码路径方式可在取得 XML 后直接使用，无需为此重新编译 C++。重新构建/安装时，该文件会随包安装到 `share/orbvi_usb_ros/config/`。固定部署可复制到 `/etc/orbvi/`，使用下文详细手册的 systemd 配置。
+
+更改环境变量后须重启对应 ROS 进程；已经运行的进程不会重新读取。两个测试进程使用 64 MiB 段，建议 `/dev/shm` 至少留有 256 MiB 可用空间；同时运行更多进程需相应增加余量。不要将 `/tmp` 下的临时文件用作开机部署路径。关闭测试终端并重新打开原环境即可回到原配置；不需要重启板卡。
+
 ## USB3 运行
 
 板端应已按 [板端部署](../docs/OPERATIONS.md)开机启动常驻服务。先退出 Windows 上位机和其他接收程序，再将 X5 接到机载电脑：
@@ -136,6 +155,9 @@ ros2 launch orbvi_image_proc orbvi_nv12.launch.py config:="$usb2_config"
 ```bash
 source /opt/ros/humble/setup.bash
 source "$HOME/orbvi-4p-driver/host/ros2_ws/install/setup.bash"
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE="$HOME/orbvi-4p-driver/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
+export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 ros2 topic list -t
 ros2 topic info /orbvi/image_group --verbose
 ros2 topic info /orbvi/imu0 --verbose

@@ -182,10 +182,15 @@ repo_dir="$HOME/orbvi-4p-driver"
 source /opt/ros/jazzy/setup.bash
 source "$repo_dir/host/ros2_ws/install/setup.bash"
 export ROS_DOMAIN_ID=0
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE="$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
+export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 ros2 launch orbvi_image_proc orbvi_nv12.launch.py
 ```
 
 默认只启动 USB→ROS2 接收节点，经 Bulk OUT 发 START/KEEPALIVE，正常退出发 STOP。不要同时运行第二个接收器、CLI 抓流工具或另一份相同 launch。
+
+上述 Fast DDS 64 MiB SHM 配置已在当前 Jetson 短测中将四目实际接收率从约 5.35 Hz 恢复到 10.03 Hz，仍有 1 组首末序号差额。它只配置传输容量，不改变图像 best_effort 或 IMU reliable；尚不能代替长期和录制验收。先检查 `df -h /dev/shm`，两个测试进程建议至少留 256 MiB 余量。源码 XML 可直接加载，重编后也会随 ROS 包安装。
 
 ### 6.2 检查终端
 
@@ -196,6 +201,9 @@ repo_dir="$HOME/orbvi-4p-driver"
 source /opt/ros/jazzy/setup.bash
 source "$repo_dir/host/ros2_ws/install/setup.bash"
 export ROS_DOMAIN_ID=0
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE="$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
+export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 ros2 topic list
 ros2 topic info /orbvi/image_group --verbose
 ros2 topic info /orbvi/imu0 --verbose
@@ -204,6 +212,8 @@ ros2 topic echo /orbvi/image_group --once --field header --qos-reliability best_
 ros2 topic echo /orbvi/imu0 --once --qos-reliability reliable
 ros2 topic echo /orbvi/diagnostics --once
 ```
+
+录制、预览和算法程序也要在同样环境下启动。环境变量只影响新启动的进程，已经运行的发布端和订阅端需要分别重启加载；仅修改一个检查终端不会更新现有节点。固定部署时将 XML 路径改为 `/etc/orbvi/orbvi_fastdds_shm64.xml`。
 
 | 默认业务话题 | 类型 | 发布端 QoS | 检查内容 |
 | --- | --- | --- | --- |
@@ -289,13 +299,19 @@ colcon test-result --test-result-base "$host_build_root/build" --verbose
 
 参数参考 [colcon build](https://colcon.readthedocs.io/en/released/reference/verb/build.html)与[test](https://colcon.readthedocs.io/en/released/reference/verb/test.html)。不要对自定义路径直接套 host/build_ros.sh --test：该脚本测试阶段用默认工作区目录，不自动转发自定义路径。
 
-保留独立运行配置。首次安装可执行以下命令；`/etc/orbvi/orbvi_usb_nv12.yaml` 已存在时先备份、比较，不覆盖现场设置：
+保留独立运行配置。首次安装可执行以下命令；下列 YAML/XML 已存在时先备份、比较，不覆盖现场设置：
 
 ```bash
 sudo install -d /etc/orbvi
 sudo install -m 0644 \
   "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_nv12.yaml" \
   /etc/orbvi/orbvi_usb_nv12.yaml
+sudo install -m 0644 \
+  "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml" \
+  /etc/orbvi/orbvi_fastdds_shm64.xml
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE=/etc/orbvi/orbvi_fastdds_shm64.xml
+export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 printf 'host_install=%s\n' "$host_install"
 ros2 pkg prefix orbvi_usb_ros
 ros2 launch orbvi_image_proc orbvi_nv12.launch.py \
@@ -322,12 +338,16 @@ sudo tee /usr/local/lib/orbvi/run-usb-ros.sh >/dev/null <<EOF
 set -e
 source /opt/ros/jazzy/setup.bash
 source "$host_install/setup.bash"
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE=/etc/orbvi/orbvi_fastdds_shm64.xml
+export RMW_FASTRTPS_USE_QOS_FROM_XML=0
+test -r "\$FASTRTPS_DEFAULT_PROFILES_FILE"
 exec ros2 launch orbvi_image_proc orbvi_nv12.launch.py config:=/etc/orbvi/orbvi_usb_nv12.yaml
 EOF
 sudo chmod 0755 /usr/local/lib/orbvi/run-usb-ros.sh
 ```
 
-检查脚本中的绝对路径确实为已验证安装目录。脚本显式加载环境，不依赖 .bashrc 隐式加载旧安装。
+检查脚本中的绝对路径确实为已验证安装目录，且第 8 节的 `/etc/orbvi/orbvi_fastdds_shm64.xml` 已安装。脚本显式加载 ROS 与 DDS 环境，不依赖 .bashrc 或 `/tmp` 临时配置。算法/录制进程在自己的启动入口加载同一 XML。
 
 ### 9.2 安装和启用服务
 
@@ -400,6 +420,7 @@ sudo systemctl disable --now orbvi-usb-ros.service
 | 有诊断、无图像 | 检查板端 streaming、模式/tuning/触发、时间映射和错误计数 |
 | 无彩色/mono/CameraInfo | 默认仅图像组，预览才有独立图像；当前不提供 CameraInfo |
 | 图像无回调 | 订阅使用 best_effort，可靠订阅无法匹配 best_effort 发布端 |
+| 节点计数 10 Hz，但图像订阅约 5 Hz | Fast DDS 场景按第 6 节让发布和订阅进程加载 64 MiB SHM 配置，再做无写盘接收与录制对照；仍有差额时不算零丢组验收通过 |
 | 时间日期异常 | 无外部输入使用板端系统时钟，检查板端日期和授时；主机不自动校准自身时钟 |
 | 手动正常、systemd 异常 | User/组权限、绝对路径、ROS_DOMAIN_ID、RMW/DDS 环境和 journal |
 

@@ -9,11 +9,16 @@
 ```bash
 source /opt/ros/humble/setup.bash
 source "$HOME/orbvi-4p-driver/host/ros2_ws/install/setup.bash"
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE="$HOME/orbvi-4p-driver/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
+export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 ros2 pkg prefix orbvi_usb_ros
-printenv ROS_DOMAIN_ID RMW_IMPLEMENTATION ROS_LOCALHOST_ONLY
+printenv ROS_DOMAIN_ID RMW_IMPLEMENTATION ROS_LOCALHOST_ONLY FASTRTPS_DEFAULT_PROFILES_FILE
 ```
 
 安装路径必须与运行节点使用的版本一致；若部署在 `/opt/orbvi/<版本>`，加载那个版本的 `setup.bash`。`ROS_DOMAIN_ID`、RMW 和 DDS 配置使用启动终端的相同值，不要只在检查终端改为 0。若加载环境时仍报 `yahboom_ws` 的 `.dsv` 错误，按 [干净环境恢复步骤](../host/README.md#humble-构建失败后的恢复)处理。
+
+以上使用当前 Jetson 已验证改善明显的 Fast DDS 64 MiB SHM 配置。固定部署将 XML 路径换为 `/etc/orbvi/orbvi_fastdds_shm64.xml`；原来使用 `/tmp/...test.xml` 的进程可在停止后改用持久路径重启。发布、录制、预览和算法订阅进程均加载同一配置，环境变量不会追溯更新运行中的进程。其它 RMW 场景应使用实际已验证的配置，不能把此 XML 用于 Cyclone DDS。
 
 ## 2. 检查话题类型和发布端 QoS
 
@@ -260,6 +265,87 @@ PY
 该区间图像/IMU CRC、队列、过期、映射等丢弃为零；USB errors 保持 21、disconnects 保持 1，没有新增。图像组流水线平均约 3.83 ms/组，其中发布调用平均约 1.13 ms/组。
 
 这证明**该诊断区间内节点接收并调用发布的速率正常**，不能把此前 hz 的低读数当成板端采样设置失败。先前测频时是否发生订阅者漏收、调度不足或额外负载，还需在运行单个 hz 的同时比较同一时段诊断增量；不要仅凭上述正常区间就宣称所有业务订阅者已收齐。Humble hz 对 IMU 也使用传感器 best_effort 订阅，和业务要求的 reliable 订阅不同。
+
+### 6.3 同期录制和无写盘接收进一步发现漏组
+
+随后用户在本地 SSD 录制 44.935849251 秒，图像组只有 236 条（整段平均约 5.25 Hz），IMU 45247 条（约 1006.92 Hz）。图像自身首条仅延迟 0.208 秒、覆盖约 44.700 秒，不能用订阅建立较晚解释。同期诊断 44.002 秒内，节点接收/发布增加 440 组（10 Hz），CRC、队列、时间映射等丢弃为零。
+
+停止录制后的原始字节订阅也只收到 161 组/30.097 秒，首末序号 8244～8545 覆盖 302 组，回调数差额 141。故问题不只是 SSD 写盘，范围已缩小到节点发布调用之后的 DDS/订阅接收路径。每组约 4.7 MB，而 IMU 小消息速率正常。
+
+### 6.4 Fast DDS 64 MiB SHM 对照结果
+
+确认 RMW 为 `rmw_fastrtps_cpp` 后，在发布与订阅进程均加载 [64 MiB SHM XML](../host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml)，其它采集和 QoS 参数不变：
+
+| 无写盘订阅 | 原配置 | 64 MiB SHM 配置 |
+| --- | --- | --- |
+| 测量时间 | 30.097 秒 | 30.097 秒 |
+| 回调组数 | 161 | 302 |
+| 接收频率 | 约 5.35 Hz | 约 10.03 Hz |
+| 首末序号覆盖组数 | 302 | 303 |
+| 覆盖组数与回调数差额 | 141 | 1 |
+
+这项对照表明传输容量配置对当前漏组问题有明显影响。Fast DDS 2.6 官方说明共享内存段容量过小会增加丢失风险，见 [Shared Memory Transport](https://fast-dds.docs.eprosima.com/en/2.6.x/fastdds/transport/shared_memory/shared_memory.html)。该配置保留 UDP，给每个参与者设置 64 MiB SHM 段，不设置发布/订阅端可靠性；图像 best_effort、IMU reliable 仍由应用指定。
+
+**仍不能宣称零丢组或长期验收通过**：302 次回调与首末序号覆盖的 303 组仍有 1 组差额。首末覆盖差额不是逐条序号审计，不能确定漏组发生时刻，也不能单凭此排除重复/乱序。应延长测量、重复冷启动，并在同样 DDS 环境下重新录制验证；验收保持图像 best_effort、IMU reliable 和原有 10 Hz 采集设置。
+
+### 6.5 不写盘的原始消息接收检查
+
+保持接收节点运行，结束其它录制、预览和图像测频订阅。检查终端先加载第 1 节的同一 DDS 环境，再复制整个代码块。每帧仅统计原始序列化字节，结束时只解析首末两组；将 `duration = 30.0` 改为 `300.0` 可检查约 5 分钟：
+
+```bash
+python3 - <<'PY'
+import time
+import rclpy
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+from rclpy.serialization import deserialize_message
+from rclpy.utilities import get_rmw_implementation_identifier
+from orbvi_usb_msgs.msg import ImageGroup
+
+duration = 30.0
+rclpy.init()
+node = rclpy.create_node('orbvi_raw_rate_check')
+stats = {'n': 0, 'first': None, 'last': None, 'start': 0.0}
+
+def receive(raw):
+    if stats['first'] is None:
+        stats['first'] = raw
+        stats['start'] = time.monotonic()
+    stats['last'] = raw
+    stats['n'] += 1
+
+qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT,
+                 durability=DurabilityPolicy.VOLATILE)
+subscription = node.create_subscription(
+    ImageGroup, '/orbvi/image_group', receive, qos, raw=True)
+print('RMW:', get_rmw_implementation_identifier(), flush=True)
+print(f'收到首组后统计约 {duration:g} 秒……', flush=True)
+try:
+    deadline = time.monotonic() + duration + 10
+    while rclpy.ok() and time.monotonic() < deadline:
+        rclpy.spin_once(node, timeout_sec=0.1)
+        if stats['n'] and time.monotonic() - stats['start'] >= duration:
+            break
+    if not stats['n']:
+        raise SystemExit('没有收到图像组。')
+    elapsed = time.monotonic() - stats['start']
+    print(f'收到 {stats["n"]} 组 / {elapsed:.3f}s = {stats["n"]/elapsed:.3f}Hz')
+    first = deserialize_message(stats['first'], ImageGroup)
+    last = deserialize_message(stats['last'], ImageGroup)
+    print('首末组序号:', first.group_sequence, last.group_sequence)
+    if (bytes(first.session_id) == bytes(last.session_id)
+            and first.boot_id == last.boot_id and last.group_sequence >= first.group_sequence):
+        span = last.group_sequence - first.group_sequence + 1
+        print('首末序号覆盖组数:', span, '实际回调组数:', stats['n'],
+              '差额:', span - stats['n'])
+    else:
+        print('会话或序号发生变化，不能直接比较。')
+finally:
+    node.destroy_node()
+    rclpy.shutdown()
+PY
+```
+
+频率接近 10 Hz 且覆盖差额为零，可作为短时接收正常的证据；该检查不做逐条序号审计，不能单独证明无重复/乱序或严格零丢组。若仅剩少量差额，先记录多次短测和 5 分钟结果；若恢复明显但仍持续大量缺失，继续检查 DDS 接收负载、传输缓冲、实际配置是否被两个进程加载。
 
 ## 7. 可选：查看四目画面
 

@@ -48,6 +48,9 @@ NV12 默认配置只发布以下业务话题：
 source /opt/ros/jazzy/setup.bash
 bash ./host/build_ros.sh --test
 source host/ros2_ws/install/setup.bash
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml"
+export RMW_FASTRTPS_USE_QOS_FROM_XML=0
 bash ./scripts/usb_device_acl.sh grant 3652:1056
 ros2 launch orbvi_image_proc orbvi_nv12.launch.py
 ```
@@ -95,6 +98,6 @@ BUILD_DIR="$PWD/.build-all/board" bash ./board/build-board.sh
 
 ## 验证边界
 
-本次已完成 Windows USB2、640×544/5 Hz 的四目预览、四路 MP4、同组 PNG 和 30 秒 IMU 连续性实测，共用协议/参数管理的 11 项测试通过。用户已确认 Jetson / Ubuntu 22.04 / Humble 上编译并启动 ROS2 节点；USB3、960×816 档约 39 秒诊断区间内，节点图像接收/发布约 10.00 Hz、IMU 约 1005.89 Hz，无新增协议或队列丢弃。下游实际接收完整性、画面内容、RGB 转换耗时、真实授时精度及更长时间运行仍按机载端检查手册验收。
+本次已完成 Windows USB2、640×544/5 Hz 的四目预览、四路 MP4、同组 PNG 和 30 秒 IMU 连续性实测，共用协议/参数管理的 11 项测试通过。用户已确认 Jetson / Ubuntu 22.04 / Humble 上编译并启动 ROS2 节点；USB3、960×816 档节点接收/发布约 10 Hz，而默认 Fast DDS 下原始订阅仅约 5.35 Hz。发布和订阅双方采用 64 MiB SHM 配置后，约 30 秒实测恢复至 10.03 Hz，首末序号覆盖差额仍为 1 组。尚需延长接收、重新录制、检查画面/时间戳，并单独验收真实授时精度和更高带宽档位；不能将此短测结果当作零丢组证明。
 
 ROS 消息已移除 CameraInfo，`ImageFrame` 保留自己的 Header。升级时需一起重新编译消息包、接收节点和下游订阅程序。外部授时状态扩展也要求板端与主机版本匹配。

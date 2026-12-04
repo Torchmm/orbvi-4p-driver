@@ -24,6 +24,16 @@ The default NV12 profile publishes only these product topics:
 - `/orbvi/imu0`: IMU samples, reliable;
 - `/orbvi/diagnostics`: transport, queues, stream and timestamp status at 1 Hz.
 
+For the current Jetson/Fast DDS deployment, load
+`config/orbvi_fastdds_shm64.xml` through `FASTRTPS_DEFAULT_PROFILES_FILE` in both
+publisher and subscriber processes, using `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`
+and `RMW_FASTRTPS_USE_QOS_FROM_XML=0`. This retains UDP and uses a 64 MiB SHM
+transport segment; application endpoint QoS still selects image best_effort and
+IMU reliable. See the [host startup steps](../../../README.md#fast-dds-大图像传输配置).
+The profile improved a user-reported 30-second raw subscriber test from about
+5.35 Hz to 10.03 Hz, with one remaining first/last-sequence count discrepancy.
+This is not a long-duration zero-loss acceptance result.
+
 Each ImageFrame carries a header, camera ID, dimensions, encoding, plane strides
 and complete Y+UV pixel bytes. The common group header provides the selected
 capture time; per-camera raw/mapped capture times are also retained. No video
