@@ -804,7 +804,7 @@ class OrbviUsbNode final : public rclcpp::Node {
 
   std::int64_t ros_time_at_steady(std::uint64_t receive_steady_ns) const {
     const auto current_steady = steady_now_ns();
-    const auto current_ros = get_clock()->now().nanoseconds();
+    const auto current_ros = this->now().nanoseconds();
     if (receive_steady_ns > current_steady || current_ros <= 0) return 0;
     const auto age = current_steady - receive_steady_ns;
     if (age > static_cast<std::uint64_t>(

@@ -48,6 +48,8 @@ git clone https://github.com/Torchmm/orbvi-4p-driver.git "$HOME/orbvi-4p-driver"
 
 只有“not a git repository”这一情形才执行上述目录备份。旧源码、配置和构建结果都在 `backup_repo` 中，不会删除。新克隆没有旧构建目录，之后无需再备份 build/install/log，也不要复制旧 install；执行本页编译步骤即可。板端程序和保存参数不受影响。
 
+Humble 中 `Clock::now()` 不是 const 成员。若旧源码报 `const rclcpp::Clock ... discards qualifiers`，更新 `orbvi_time_sync_node.cpp` 和 `orbvi_usb_node.cpp`：两个 const 辅助函数现已使用 `this->now().nanoseconds()`，通过 Node 的 const 接口读取同一个节点时钟。该修改不改变时间来源，也不需要重编板端。
+
 `orbvi_time_sync_core` 的 `target_link_libraries` 混用 plain/keyword 报错已修复，先取得该修复。如果最后还出现 `yahboom_ws/.../ament_prefix_path.dsv` 错误，说明加载到了旧工作区；不要修改 `/opt/ros` 或旧工程的文件。进入不继承旧 ROS 环境的 Bash：
 
 ```bash

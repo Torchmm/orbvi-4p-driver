@@ -528,7 +528,7 @@ class TimeSyncNode final : public rclcpp::Node {
   }
 
   builtin_interfaces::msg::Time now_ros_stamp() const {
-    const auto now = get_clock()->now().nanoseconds();
+    const auto now = this->now().nanoseconds();
     builtin_interfaces::msg::Time stamp;
     if (!nanoseconds_to_stamp(now, stamp.sec, stamp.nanosec)) {
       return builtin_interfaces::msg::Time();
