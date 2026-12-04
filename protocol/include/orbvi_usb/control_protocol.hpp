@@ -22,6 +22,10 @@ enum class ControlOpcode : std::uint8_t {
   stop = 2,
   keepalive = 3,
   status = 4,
+  get_parameters = 5,
+  set_parameter = 6,
+  save_parameters = 7,
+  get_time_status = 8,
 };
 
 constexpr std::uint32_t kControlFlagExternalTrigger = 1U << 0U;
@@ -46,6 +50,10 @@ enum class ControlStatus : std::uint32_t {
   invalid_request = 2,
   busy = 3,
   internal_error = 4,
+  unsupported = 5,
+  out_of_range = 6,
+  revision_conflict = 7,
+  storage_error = 8,
 };
 
 enum class ControlState : std::uint32_t {

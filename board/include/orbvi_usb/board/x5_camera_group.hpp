@@ -1,6 +1,7 @@
 #pragma once
 
 #include "orbvi_usb/board/types.hpp"
+#include "orbvi_usb/device_control.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -15,6 +16,8 @@ namespace orbvi::usb::board {
 struct X5CameraGroupOptions {
   // VIN DDR -> hardware ISP (DDR_MODE) -> NV12. RAW capture remains available.
   bool nv12 = false;
+  std::uint32_t resolution_profile = 0;
+  std::array<CameraParameters, 4> exposure_settings{};
   std::string isp_calibration_path;
   std::uint32_t camera_mask = 0x0fU;
   bool external_trigger = true;
@@ -49,13 +52,19 @@ struct X5CameraGroupMetrics {
   std::uint64_t maximum_accepted_skew_ns = 0;
   std::array<std::uint64_t, 4> acquired_per_camera{};
   std::array<std::uint64_t, 4> released_per_camera{};
+  // NV12 matching stores at most eight fully owned candidates per camera.
+  // When full, continue draining the ISP and discard the newest arrival so
+  // older candidates needed by a lagging camera remain available.
+  std::uint64_t owned_queue_dropped_frames = 0;
+  std::array<std::uint64_t, 4> owned_queue_dropped_per_camera{};
   std::uint64_t exposure_register_snapshots = 0;
   std::uint64_t exposure_register_errors = 0;
 };
 
 // The callback receives a fully owned frame set and may move it into an
-// asynchronous queue. The X5 buffers remain leased until the callback returns,
-// then every selected camera is released as one cleanup step.
+// asynchronous queue. NV12 ISP/VSE buffers are released immediately after each
+// copy, before timestamp matching or callbacks. RAW VIN buffers remain leased
+// until the callback returns and are then released as one cleanup step.
 using RawFrameGroupCallback = std::function<bool(RawFrameGroup&&)>;
 using X5CameraReadyCallback = std::function<void()>;
 using X5CameraPreparedCallback = std::function<void()>;

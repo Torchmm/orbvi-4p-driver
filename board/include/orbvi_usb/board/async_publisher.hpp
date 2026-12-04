@@ -135,6 +135,10 @@ struct PublisherOptions {
   // SESSION_INITIAL record is built. Production supplies a boot-scoped,
   // file-locked allocator; tests may omit it for process-local numbering.
   GenerationFactory next_generation;
+  // Nonblocking, called only by the sole wire writer. Empty means no reply.
+  // Replies are reserved in image/command/IMU/lookahead order, never injected
+  // by a second process into bulk.sock.
+  std::function<std::vector<std::uint8_t>()> next_control_reply;
 };
 
 struct PublisherMetrics {

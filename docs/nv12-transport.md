@@ -2,7 +2,7 @@
 
 ## 数据路径
 
-板端 `--image-transport nv12-bulk` 使用 VIN 到硬件 ISP 的 DDR 路径，获取原生 1088×1280 NV12。四个相机组成完整同步组，经 X5US Bulk 发送；主机默认将 Y 和 UV 一并顺时针旋转 90°，输出 1280×1088。
+板端 `--image-transport nv12-bulk` 使用 VIN 到硬件 ISP 的 DDR 路径，获取原生 1088×1280 NV12。板端将 Y 和 UV 色度对一并顺时针旋转 90°，按选择的档位缩放后，将四个相机组成完整同步组经 X5US Bulk 发送。USB 实际宽高默认 1280×1088，机载端 `cameras.rotation_degrees: [0, 0, 0, 0]`，直接发布收到的方向和尺寸。
 
 ISP 使用 `--tuning` 指定的文件，默认 `/usr/hobot/lib/sensor/sc132gs_tuning.json`，无效配置会使初始化失败。这里的 ISP tuning 用于图像生成，不是相机内参或相机间外参。本工程不加载或提供几何标定，也不发布 CameraInfo。
 
@@ -10,11 +10,35 @@ ISP 使用 `--tuning` 指定的文件，默认 `/usr/hobot/lib/sensor/sc132gs_tu
 
 ## 帧率与数据量
 
-默认 GPIO417 触发为 10 Hz，即周期 100 ms、脉冲宽度 1 ms。常驻服务把 `--producer-trigger-frequency-hz` 传给 Producer 的 `--trigger-frequency-hz`。已有配置文件 `producer.trigger-frequency-hz` 的显式值优先。
+默认 GPIO417 触发为 10 Hz，即周期 100 ms、脉冲宽度 1 ms。没有已保存 USB 参数时，以服务的 `producer.trigger-frequency-hz` 配置作为默认值；存在有效持久化参数时优先加载它。USB 暂存设置在下一次 START 固化并传给 Producer，直到本次采集结束都不会改变。
 
 SC132GS 外部从模式保留 30 Hz 上限相关的 sensor/MIPI 配置；实际采集频率跟随触发脉冲。若使用独立外部触发源而不启用软件触发，频率由该外部源决定。PPS 是独立授时参考，不控制图像帧率。
 
 四路原生图像在 10 Hz 时有 83,558,400 字节/秒的有效 NV12 像素数据，未计协议开销。分辨率或帧率变化需重新验收，不承诺仅凭理论 USB 带宽就能持续无丢帧。
+
+## 九档分辨率
+
+通过 USB `SET_PARAMETER` 设置 parameter ID=7（`resolution_profile`），camera mask=0，value=下表档位编号。四路使用相同档位。SET 后可直接 STOP→START 使用；需要重启仍保留则先 SAVE。默认仍为档位 0、10 Hz，截图中的 960×816 是档位 4，不会自动改成默认值。
+
+| 档位编号 | USB / ROS 实际宽×高 | 四路 NV12 像素数据，10 Hz（MB/s） |
+| --- | --- | --- |
+| 0 | 1280×1088 | 83.56 |
+| 1 | 1200×1020 | 73.44 |
+| 2 | 1120×952 | 63.97 |
+| 3 | 1040×884 | 55.16 |
+| 4 | 960×816 | 47.00 |
+| 5 | 880×748 | 39.49 |
+| 6 | 800×680 | 32.64 |
+| 7 | 720×612 | 26.44 |
+| 8 | 640×544 | 20.89 |
+
+数据量不包含协议、USB、DDS 开销。主机从图像描述符和 ImageFrame 获取实际宽高，不能硬编码为默认尺寸。所有档位比例相同，保持完整视野，不裁剪。分辨率改变后，下游自行管理的标定参数应与实际图像尺寸对应，本工程不提供 CameraInfo。
+
+实现路径：VIN → ISP 原生 NV12 → 板端分块旋转 → 按需 VSE 缩放 → X5US。满尺寸直接旋转到发送缓冲，缩小档位先旋转到缓存 HBM，再通过独立 VSE feedback 节点缩放。CPU 写入在交给 VSE 前 flush，VSE 输出在复制前 invalidate；只发送有效图像行，不发送硬件填充区域。原始 ISP 帧号、采集时间戳和四目同步关系保留，不采用 VSE 新生成的帧号或处理完成时间。
+
+[VSE 官方接口与 feedback 示例](https://developer.d-robotics.cc/sdk_doc/versions/2.0.0/en/samples/sample_vse.html)说明了输入送帧、输出取帧的使用方式；[X5 模块对齐要求](https://developer.d-robotics.cc/sdk_doc/versions/2.0.0/en/multimedia_development/0-Overview_zh_CN.html)要求 VSE 输出宽度为 16 的倍数。先在板端旋转后，表中所有宽度都满足要求。实际板端 CPU 旋转、VSE 缩放及持续帧率仍需实机测量；模拟 SDK 测试不验证硬件缩放滤波质量或持续吞吐。
+
+升级时需要一起更新板端 Producer、常驻服务和主机 YAML。旧 YAML 中的 `[90, 90, 90, 90]` 必须改为 `[0, 0, 0, 0]`，否则会再次旋转板端已完成方向变换的图像。
 
 ## 默认发布
 

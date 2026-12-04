@@ -1,9 +1,10 @@
 # 工程结构与构建边界
 
-工程保持在一个仓库内，源码分为三个独立归属：
+工程保持在一个仓库内，源码按板端、机载端、Windows 上位机与共享协议划分：
 
 ```text
 orbvi_usb/
+├── app/                    无 Qt 的 Windows 原生 USB 上位机与本地测试
 ├── board/
 │   ├── src/、include/       相机/ISP/IMU、触发、组帧、发送与时间映射
 │   ├── vendor/x5/           X5 BSP 头文件、链接库与许可证
@@ -23,12 +24,13 @@ orbvi_usb/
 └── artifacts/              外部回放样本说明
 ```
 
-两端依赖 `protocol/`；板端生产构建不读取 `host/`，主机独立构建不查找 X5 BSP。根 CMake 的联合测试可编译板端编码器/BSP 模拟器，这不是主机运行时依赖。
+两端依赖 `protocol/`；板端生产构建不读取 `host/`，主机独立构建不查找 X5 BSP。Windows `app/` 直接复用共享协议，演示模式编译三个可移植的板端编码/参数源文件，不链接 X5 BSP；使用 WinUSB 和 Windows 系统媒体组件，详见 [上位机说明](../app/README.md)。根 CMake 的联合测试可编译板端编码器/BSP 模拟器，这不是主机运行时依赖。
 
 ## 构建入口
 
 | 入口 | 用途 | 环境 |
 | --- | --- | --- |
+| `powershell -File app/build.ps1 -Smoke -Package` | Windows 上位机编译、测试、演示验收和打包 | VS2022 C++、Windows SDK、CMake |
 | `./board/build-board.sh` | Producer、常驻服务与板端诊断程序 | AArch64 交叉编译器、X5 BSP |
 | `./host/build.sh` | 主机工具与测试 | Linux C++17、CMake、libusb |
 | `./host/build_ros.sh --test` | ROS2 工作区与测试 | ROS2 Jazzy、colcon、OpenCV、libusb |

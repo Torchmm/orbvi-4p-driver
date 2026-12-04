@@ -108,9 +108,103 @@ Bulk OUT 请求固定40字节，不使用上述COBS数据帧：
 | 24 | 8 | maximum skew ns |
 | 32、36 | 各4 | lease timeout ms、前36字节CRC |
 
-Opcode：1=START、2=STOP、3=KEEPALIVE、4=STATUS。flags保留外部触发、软件触发、RAW10打包语义；NV12采集模式与频率由板端服务配置，不是仅靠主机START切换。
+Opcode 1=START、2=STOP、3=KEEPALIVE、4=STATUS 保持原语义。START 的 flags 保留外部触发、软件触发、RAW10 打包语义；传输模式仍由板端服务配置。新增 5=GET_PARAMETERS、6=SET_PARAMETER、7=SAVE_PARAMETERS、8=GET_TIME_STATUS。
 
-响应为Bulk IN的X5US COMMAND记录，payload固定40字节，包含opcode/request ID、接受状态、服务状态、Producer PID、重启计数和详细错误码。完整布局以 `protocol/src/control_protocol.cpp` 为准。
+原命令响应仍为 X5US COMMAND 记录、40 字节 v1 payload。新命令使用 v2 payload，不改变外层帧或 X5UC 请求版本。旧固件无法响应新命令；超时不能判定写入成功。
+
+### 7.1 参数请求
+
+| 命令 | camera mask（16） | flags（20） | uint64（24） | uint32（32） |
+| --- | --- | --- | --- | --- |
+| GET_PARAMETERS=5 | 0 | 0 | 0 | 0 |
+| SET_PARAMETER=6 | 相机位掩码；全局为 0 | parameter ID | 整数参数值 | 预期 pending revision；0 不比较 |
+| SAVE_PARAMETERS=7 | 0 | 0 | 0 | 预期 pending revision；0 不比较 |
+| GET_TIME_STATUS=8 | 0 | 0 | 0 | 0 |
+
+| parameter ID | 参数 | 作用域 | 协议范围与单位 |
+| --- | --- | --- | --- |
+| 1 | trigger_hz | 全局 | 1..30 Hz，默认 10 |
+| 2 | imu_hz | 全局 | 1..4000 Hz，默认 1000；实际须由 IIO 驱动支持 |
+| 3 | exposure_mode | 相机 | 0=沿用 BSP 默认，1=自动曝光，2=手动曝光 |
+| 4 | exposure_us | 相机 | 1..1000000 微秒；手动模式不能超过触发周期 |
+| 5 | analog_gain_milli | 相机 | 1000..256000，1000 表示 1 倍 |
+| 6 | digital_gain_milli | 相机 | 同上 |
+| 7 | resolution_profile | 全局 | 0..8；九档实际USB宽高见下文 |
+
+resolution_profile：0=1280×1088、1=1200×1020、2=1120×952、3=1040×884、4=960×816、5=880×748、6=800×680、7=720×612、8=640×544。四路共用，默认0，旋转在板端完成，机载端不旋转。缩小档位要求 nv12-bulk；RAW 模式仍允许写0以清除不兼容设置。
+
+相机位掩码为 1、2、4、8 的组合，0xf 为四路联动。协议范围是校验边界，不代表传感器支持整个范围。曝光/增益控制要求 nv12-bulk；切换到 RAW 传输后仍允许将 exposure_mode 写为 0，以清除已有覆盖并恢复 BSP 默认；默认保留 BSP 行为。设置曝光时间或增益不会隐式切换手动模式；自动模式下手动目标值仅暂存。
+
+SET 只修改 RAM 配置，成功变更使 revision 加 1；值相同返回 already-in-state，不增加 revision。校验失败时整次更新无效。SAVE 将暂存配置持久保存；未保存的修改在服务重启后丢失。revision 不匹配返回 revision-conflict，并附带最新参数快照。
+
+新配置在下一次 STOP→START 时使用，不能将 SAVE 成功显示为“当前硬件已应用”。START 固化本次配置，自动崩溃重启仍使用同一份；期间 SET/SAVE 不改变当前采集。Producer 设置触发和 IIO 频率，曝光通过 ISP API 设置并检查回读；驱动不支持、设置失败或回读不匹配会导致本次采集启动失败并记录日志。SDK 回读不代替目标板实测。
+
+### 7.2 COMMAND v2 响应
+
+所有整数 little-endian。新命令始终返回 v2；失败时 body 可以为空，参数操作通常附带最新参数快照。
+
+| 偏移 | 长度 | 字段 |
+| --- | --- | --- |
+| 0、4 | 各 4 | payload version=2、opcode |
+| 8 | 8 | 非零 request ID |
+| 16、20 | 各 4 | ControlStatus、ControlState |
+| 24、28、32 | 各 4 | Producer PID、重启计数、detail code（当前为 0） |
+| 36 | 4 | body 字节数，最大 512 |
+| 40 | body length | 命令专属 body |
+| 40+body length | 4 | 前面全部 payload 字节的 CRC-32/ISO-HDLC |
+
+ControlStatus：0=accepted、1=already-in-state、2=invalid-request、3=busy、4=internal-error、5=unsupported、6=out-of-range、7=revision-conflict、8=storage-error。只有 accepted/already-in-state 是成功。ControlState：0=idle、1=starting、2=streaming、3=stopping、4=fault。
+
+GET/SET/SAVE 的 body 为 256 字节参数快照。前 16 字节依次 uint32：pending revision、saved revision、startup revision、flags。随后依次为 pending、saved、startup 三份 80 字节配置。flags bit0=已保存配置有效，bit1=本次/最近启动配置有效，bit2=持久化文件加载失败、当前使用默认值，bit3=保存持久性未确认。无相应有效位时忽略对应配置及 revision。
+
+每份配置仍为80字节：0=uint32 version（新写入为2），4=trigger_hz，8=imu_hz，12=resolution_profile；16 起为 camera0..3，各 16 字节，依次 uint32 exposure_mode、exposure_us、analog_gain_milli、digital_gain_milli。
+
+读取配置兼容旧 version=1、offset12=0 的布局，自动迁移为 resolution_profile=0，保留其他参数和 revision；保存时写入version2。此兼容也适用于旧持久化文件，外层文件长度和CRC保护方式不变。旧控制请求仍兼容，新参数快照需要更新后的SDK解码。
+
+SAVE 替换文件后目录 fsync 仍可能失败；此时返回 storage-error，重新读取可见文件并更新 saved 快照，同时设置 bit3。该位存在时不能显示“持久化保存成功”，应重试 SAVE；重试会再次落盘，成功后清除此位。
+
+startup 是送给 Producer 的启动配置，**不是实时传感器回读或硬件生效确认**。上位机应显示“启动配置版本”，结合采集状态、启动日志与实际帧到达判断是否成功。
+
+### 7.3 授时状态
+
+GET_TIME_STATUS 的 body 固定 56 字节。空闲时也观察时间，仅通过 sysfs 和固定 ntpq 查询读取证据，不抢占 ntpd 的 UART/PPS 字符设备。
+
+| 偏移 | 类型 | 字段 |
+| --- | --- | --- |
+| 0、4 | uint32 | version=1、flags |
+| 8、16 | uint64 | 板端 REALTIME ns、采样 MONOTONIC ns |
+| 24、32 | uint64 | PPS sequence、assert REALTIME ns |
+| 40 | uint64 | 有效 RMC 解析出的 UTC ns；没有有效记录时为 0 |
+| 48、52 | uint32 | 距最近观察到 PPS/RMC 记录推进的毫秒数；未知为 0xffffffff |
+
+flags：bit0=启用授时观察（包括显式模拟模式），bit1=存在有效 PPS 历史记录，bit2=PPS 新鲜且持续推进，bit3=有效 RMC 新鲜且持续推进，bit4=ntpd 锁定，bit5=综合外部锁定（bit0/2/3/4 同时成立且 bit7 未设置），bit6=ntpq 查询有效，bit7=显式 simulated-mcu 兼容模式（不宣称外部 UTC 锁定）。
+
+静态历史记录不会报告综合锁定；输入过期或查询失败撤销锁定。状态本身超过 2.5 秒未更新也撤销新鲜/锁定位。上位机分别显示 PPS、串口时间和综合锁定；图像/IMU 的时间映射有效性仍以每帧 TimeMetadata 为准。未锁定继续采集，用板端时钟；本接口不会校准 Windows 时钟。
+
+### 7.4 主机接口与并发
+
+公开 C++ 接口为 `orbvi_usb/device_control.hpp`，发送入口沿用 `send_libusb_control_request`。请求构造示例：
+
+```cpp
+auto get = orbvi::usb::make_device_request(
+    orbvi::usb::ControlOpcode::get_parameters, request_id);
+auto set = orbvi::usb::make_set_parameter_request(
+    request_id, orbvi::usb::ParameterId::trigger_hz, 0, 10, pending_revision);
+auto resolution = orbvi::usb::make_set_parameter_request(
+    request_id, orbvi::usb::ParameterId::resolution_profile, 0, 4, pending_revision);
+// 档位4：960x816，四路一致，在下一次START生效。
+auto save = orbvi::usb::make_device_request(
+    orbvi::usb::ControlOpcode::save_parameters, request_id, pending_revision);
+auto time = orbvi::usb::make_device_request(
+    orbvi::usb::ControlOpcode::get_time_status, request_id);
+// 每个请求分别生成唯一 request_id，通过同一个已 claim 的句柄发送。
+// X5US StreamParser 交付 COMMAND 后，用 decode_device_reply 解码并匹配
+// opcode/request_id，再 decode_parameter_snapshot / decode_time_status。
+```
+
+请求串行发送并限制未完成数量，建议一次只等待一个请求、超时不少于 3 秒。采集期间继续发送原 START request ID 对应的 KEEPALIVE；查询和保存不会续租。接收器必须持续消费完整图像/IMU 数据流，不能只读一个 USB 包作为回复。
+
+空闲时服务直接发送 SESSION/COMMAND；采集中通过私有 SOCK_SEQPACKET 将回复交给 Producer，由同一个编码器安排在完整四目组之后，保留会话与序号，不插入组中间或并发写入 bulk.sock。队列满、断连或 Producer 重启可能丢失回复；超时表示结果未知，变更超时后先 GET 再决定重试，用 revision 比较避免过期写入。
 
 ## 8. 完整组与兼容
 

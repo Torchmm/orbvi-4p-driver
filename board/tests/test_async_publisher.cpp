@@ -2,6 +2,7 @@
 
 #include "orbvi_usb/image_group_queue.hpp"
 #include "orbvi_usb/stream_parser.hpp"
+#include "orbvi_usb/device_control.hpp"
 
 #include <chrono>
 #include <condition_variable>
@@ -10,6 +11,7 @@
 #include <array>
 #include <memory>
 #include <mutex>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -1589,7 +1591,136 @@ void test_generation_exception_is_fatal_without_retry() {
 
 }  // namespace
 
+void test_management_reply_during_image_lookahead() {
+  using namespace orbvi::usb;
+  auto state = std::make_shared<FakeState>();
+  state->block_first_image = true;
+  std::atomic<bool> ready{false};
+  auto config = options();
+  config.next_control_reply = [&] {
+    if (!ready.exchange(false)) return std::vector<std::uint8_t>{};
+    ControlResponse response;
+    response.opcode = ControlOpcode::get_parameters;
+    response.request_id = 123; response.status = ControlStatus::accepted;
+    return encode_device_reply(response, encode_parameter_snapshot({}));
+  };
+  board::AsyncPublisher publisher(config, [state] { return std::make_unique<FakeStream>(state); });
+  publisher.start();
+  CHECK(publisher.enqueue_image_group(group(1)));
+  {
+    std::unique_lock<std::mutex> lock(state->mutex);
+    CHECK(state->changed.wait_for(lock, 3s, [&] { return state->image_write_entered; }));
+  }
+  CHECK(publisher.enqueue_image_group(group(2)));
+  CHECK(publisher.enqueue_image_group(group(3)));
+  CHECK(publisher.enqueue_imu(imu(1)));
+  ready.store(true);
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->release_image_write = true;
+  }
+  state->changed.notify_all();
+  CHECK(publisher.drain_for(3s));
+  publisher.stop();
+  CHECK(publisher.metrics().fatal_errors == 0);
+  unsigned commands = 0, images = 0;
+  StreamParser parser([&](Message&& m) {
+    if (m.header.type == MessageType::image) ++images;
+    if (m.header.type == MessageType::command) {
+      ++commands;
+      ControlResponse response; std::vector<std::uint8_t> body; std::string error;
+      CHECK(decode_device_reply(m.payload.data(), m.payload.size(), response, body, error));
+      CHECK(response.request_id == 123);
+    }
+  }, ProtocolMode::v2);
+  const auto wire = flatten(state);
+  parser.feed(wire.data(), wire.size());
+  CHECK(images == 12 && commands == 1);
+  CHECK(parser.sequence_errors() == 0 && parser.sequence_gaps() == 0);
+  CHECK(parser.checksum_errors() == 0 && parser.malformed_headers() == 0);
+}
+
+void test_imu_v3_burst_rebinds_boot_metadata_to_transport_session() {
+  using namespace orbvi::usb;
+  auto state = std::make_shared<GatherState>();
+  auto config = options();
+  config.session.capabilities |= board::kCapabilityTimeMetadata;
+  config.session.imu_payload_version = 3;
+  board::AsyncPublisher publisher(config, [state] { return std::make_unique<GatherStream>(state); });
+  publisher.start();
+  // Hold the connection until the image and IMU queues are populated. The
+  // first group is then prepared before the pending IMU burst is encoded;
+  // none of these samples can slip through the standalone send_imu path.
+  CHECK(publisher.enqueue_image_group(group(74)));
+  for (std::uint64_t sequence = 210; sequence != 213; ++sequence) {
+    auto sample = imu(sequence);
+    sample.time_sync = make_unsynchronized_time_metadata(
+        TimestampClockDomain::board_monotonic,
+        static_cast<std::uint64_t>(sample.accel_timestamp_ns), config.session.boot_id);
+    // The mapper supplies the boot ID, not the random transport SID. Keep a
+    // complete valid board-clock mapping, as in the physical-board samples.
+    sample.time_sync.state = TimeSyncState::board_clock;
+    sample.time_sync.source = TimeSource::system_clock;
+    sample.time_sync.flags = kTimeSensorMappingValid;
+    sample.time_sync.synchronized_timestamp_ns = 1700000000000000000ULL +
+        static_cast<std::uint64_t>(sample.accel_timestamp_ns);
+    sample.time_sync.sync_generation = 3;
+    CHECK(valid_time_sync_metadata(sample.time_sync));
+    CHECK(publisher.enqueue_imu(std::move(sample)));
+  }
+  CHECK(publisher.enqueue_image_group(group(75)));
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->allow_connect = true;
+  }
+  const bool drained = publisher.drain_for(3s);
+  publisher.stop();
+  const auto metrics = publisher.metrics();
+  if (metrics.imu_samples_encoding_dropped)
+    std::cerr << "IMU v3 burst dropped=" << metrics.imu_samples_encoding_dropped
+              << " reason=" << publisher.last_error() << '\n';
+  CHECK(metrics.imu_samples_encoding_dropped == 0);
+  CHECK(drained);
+  CHECK(metrics.encoding_errors == 0 && metrics.transport_errors == 0);
+  CHECK(metrics.image_groups_sent == 2 && metrics.imu_samples_sent == 3);
+  CHECK(metrics.imu_encode_batch_attempts == 1 && metrics.imu_encode_sample_attempts == 3);
+  CHECK(metrics.imu_send_batch_attempts == 1 && metrics.imu_send_sample_attempts == 3);
+  unsigned images = 0, samples = 0;
+  std::vector<MessageType> order;
+  StreamParser parser([&](Message&& message) {
+    order.push_back(message.header.type);
+    if (message.header.type == MessageType::image) { ++images; return; }
+    CHECK(message.header.type == MessageType::imu);
+    ImuSample sample;
+    std::string error;
+    CHECK(decode_imu_payload(message.payload.data(), message.payload.size(), sample, error));
+    CHECK(sample.sample_sequence == 210 + samples);
+    CHECK(sample.crc_valid);
+    CHECK(sample.time_sync.session_id == message.header.session_id.bytes);
+    CHECK(sample.time_sync.session_id != config.session.boot_id);
+    CHECK(sample.time_sync.raw_timestamp_ns == message.header.timestamp_ns);
+    CHECK(sample.time_sync.synchronized_timestamp_ns ==
+          1700000000000000000ULL + message.header.timestamp_ns);
+    CHECK(sample.time_sync.sync_generation == 3);
+    CHECK(sample.time_sync.state == TimeSyncState::board_clock);
+    CHECK(sample.time_sync.flags == kTimeSensorMappingValid);
+    ++samples;
+  }, ProtocolMode::v2);
+  const auto wire = flatten(state);
+  parser.feed(wire.data(), wire.size());
+  CHECK(images == 8 && samples == 3);
+  CHECK((order == std::vector<MessageType>{MessageType::image, MessageType::image,
+      MessageType::image, MessageType::image, MessageType::imu, MessageType::imu,
+      MessageType::imu, MessageType::image, MessageType::image, MessageType::image, MessageType::image}));
+  CHECK(parser.sequence_errors() == 0 && parser.sequence_gaps() == 0);
+  CHECK(parser.checksum_errors() == 0 && parser.malformed_headers() == 0 &&
+        parser.inactive_session_records() == 0);
+  std::cout << "PASS: IMU v3 image-following burst binds boot metadata to active session; zero encoding drops\n";
+}
+
 int main() {
+  test_imu_v3_burst_rebinds_boot_metadata_to_transport_session();
+  test_management_reply_during_image_lookahead();
   test_write_many_default_fallback_is_byte_exact_and_prevalidates();
   test_image_and_imu_records_use_ordered_gather_writes();
   test_imu_only_session_accepts_an_empty_camera_mask();

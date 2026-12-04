@@ -1,19 +1,25 @@
 #include "orbvi_usb/board/x5_camera_group.hpp"
+#include "orbvi_usb/board/nv12_transform.hpp"
 
 #include "hb_camera_interface.h"
 #include "hb_mem_mgr.h"
 #include "hbn_api.h"
 #include "vin_cfg.h"
 #include "isp_cfg.h"
+#include "hbn_isp_api.h"
+#include "vse_cfg.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace orbvi::usb::board {
 
@@ -30,6 +36,7 @@ constexpr std::uint32_t kSc132gsExposureMiddle = 0x3e01U;
 constexpr std::uint32_t kSc132gsExposureLow = 0x3e02U;
 constexpr std::uint32_t kSc132gsVtsHigh = 0x320eU;
 constexpr std::uint32_t kSc132gsVtsLow = 0x320fU;
+constexpr std::size_t kOwnedFrameCapacity = 8;
 
 std::uint64_t steady_now_ns() noexcept {
   return static_cast<std::uint64_t>(
@@ -75,6 +82,24 @@ void copy_sif_vsync_timestamp(const timeval& value,
   output.sif_vsync_timestamp_valid = true;
 }
 
+Nv12ConstView read_nv12_buffer(const hb_mem_graphic_buf_t& buffer,
+    std::uint32_t width, std::uint32_t height, unsigned port) {
+  if (buffer.format != MEM_PIX_FMT_NV12 || buffer.plane_cnt != 2 ||
+      !buffer.virt_addr[0] || !buffer.virt_addr[1] ||
+      buffer.width != static_cast<int32_t>(width) || buffer.height != static_cast<int32_t>(height) ||
+      buffer.stride < static_cast<int32_t>(width))
+    throw std::runtime_error("invalid NV12 buffer geometry or format");
+  const auto stride = static_cast<std::size_t>(buffer.stride);
+  for (unsigned plane = 0; plane < 2; ++plane) {
+    const auto required = static_cast<std::uint64_t>(stride) * (plane ? height / 2 : height);
+    if (required > buffer.size[plane]) throw std::runtime_error("truncated NV12 plane");
+    require_status(hb_mem_invalidate_buf_with_vaddr(
+        reinterpret_cast<std::uint64_t>(buffer.virt_addr[plane]), required), "invalidate NV12 plane", port);
+  }
+  return {buffer.virt_addr[0], buffer.virt_addr[1], width, height, stride, stride,
+           static_cast<std::size_t>(buffer.size[0]), static_cast<std::size_t>(buffer.size[1])};
+}
+
 }  // namespace
 
 struct X5CameraGroup::Impl {
@@ -83,10 +108,15 @@ struct X5CameraGroup::Impl {
     camera_handle_t sensor{};
     hbn_vnode_handle_t vin{};
     hbn_vnode_handle_t isp{};
+    hbn_vnode_handle_t vse{};
     hbn_vflow_handle_t flow{};
     bool sensor_open = false;
     bool vin_open = false;
     bool isp_open = false;
+    bool vse_open = false, vse_started = false, scaled_leased = false;
+    bool rotation_buffer_allocated = false;
+    hb_mem_graphic_buf_t rotation_buffer{};
+    hbn_vnode_image_t scaled_image{};
     bool vin_in_flow = false;
     bool isp_in_flow = false;
     bool flow_open = false;
@@ -96,6 +126,10 @@ struct X5CameraGroup::Impl {
     mipi_config_t mipi{};
     camera_config_t config{};
     hbn_vnode_image_t image{};
+    hbn_frame_info_t last_acquired_info{};
+    std::deque<OwnedRawFrame> pending_frames;
+    std::uint64_t acquire_attempts = 0, acquire_failures = 0;
+    int last_acquire_status = 0;
   };
 
   explicit Impl(X5CameraGroupOptions requested) : options(requested) {
@@ -122,6 +156,9 @@ struct X5CameraGroup::Impl {
   }
 
   void validate_options() const {
+    if (options.resolution_profile >= kImageResolutions.size() ||
+        (!options.nv12 && options.resolution_profile != 0))
+      throw std::invalid_argument("resolution profile requires NV12 and must be 0..8");
     if (options.nv12 && (options.isp_calibration_path.empty() ||
                         options.isp_calibration_path == "disable" ||
                         options.isp_calibration_path.size() >= CAMERA_MODULE_NAME_LEN ||
@@ -258,6 +295,7 @@ struct X5CameraGroup::Impl {
       require_status(hbn_vflow_add_vnode(camera.flow, camera.isp),
                      "hbn_vflow_add_vnode ISP", camera.port);
       camera.isp_in_flow = true;
+      if (options.resolution_profile != 0) prepare_scaler(camera);
       require_status(hbn_vflow_bind_vnode(camera.flow, camera.vin, 0, camera.isp, 0),
                      "hbn_vflow_bind_vnode VIN -> ISP", camera.port);
     }
@@ -265,10 +303,73 @@ struct X5CameraGroup::Impl {
                    "hbn_camera_attach_to_vin", camera.port);
   }
 
+  void prepare_scaler(Camera& camera) {
+    const auto target = kImageResolutions[options.resolution_profile];
+    require_status(hbn_vnode_open(HB_VSE, 0, AUTO_ALLOC_ID, &camera.vse), "open VSE", camera.port);
+    camera.vse_open = true;
+    vse_attr_t attr{}; // zero fps disables VSE dropping; GPIO owns cadence.
+    vse_ichn_attr_t input{};
+    input.width = kHeight; input.height = kWidth; input.fmt = FRM_FMT_NV12; input.bit_width = 8;
+    vse_ochn_attr_t output{};
+    output.chn_en = CAM_TRUE;
+    output.target_w = target.width; output.target_h = target.height;
+    output.fmt = FRM_FMT_NV12; output.bit_width = 8;
+    // No crop: the complete rotated sensor view is scaled proportionally.
+    hbn_buf_alloc_attr_t buffers{};
+    buffers.buffers_num = 2; buffers.is_contig = 1;
+    buffers.flags = HB_MEM_USAGE_CPU_READ_OFTEN | HB_MEM_USAGE_CACHED;
+    require_status(hbn_vnode_set_attr(camera.vse, &attr), "set VSE", camera.port);
+    require_status(hbn_vnode_set_ichn_attr(camera.vse, 0, &input), "set VSE input", camera.port);
+    require_status(hbn_vnode_set_ochn_attr(camera.vse, 0, &output), "set VSE output", camera.port);
+    require_status(hbn_vnode_set_ochn_buf_attr(camera.vse, 0, &buffers), "set VSE buffers", camera.port);
+    require_status(hb_mem_alloc_graph_buf(kHeight, kWidth, MEM_PIX_FMT_NV12,
+        HB_MEM_USAGE_CPU_WRITE_OFTEN | HB_MEM_USAGE_CPU_READ_OFTEN | HB_MEM_USAGE_CACHED |
+        HB_MEM_USAGE_GRAPHIC_CONTIGUOUS_BUF, kHeight, kWidth, &camera.rotation_buffer),
+        "allocate rotated NV12 buffer", camera.port);
+    camera.rotation_buffer_allocated = true;
+  }
+
   void start(Camera& camera) {
     require_status(hbn_vflow_start(camera.flow), "hbn_vflow_start",
                    camera.port);
     camera.started = true;
+    if (camera.vse_open) {
+      require_status(hbn_vnode_start(camera.vse), "start VSE feedback", camera.port);
+      camera.vse_started = true;
+    }
+    const auto& control = options.exposure_settings[camera.port];
+    if (control.exposure_mode != ExposureMode::bsp_default) {
+      if (!options.nv12 || !camera.isp_open)
+        throw std::runtime_error("exposure override requires NV12 ISP");
+      hbn_isp_exposure_attr_t attr{};
+      require_status(hbn_isp_get_exposure_attr(camera.isp, &attr), "get ISP exposure", camera.port);
+      attr.mode = control.exposure_mode == ExposureMode::automatic ? HBN_ISP_MODE_AUTO : HBN_ISP_MODE_MANUAL;
+      if (control.exposure_mode == ExposureMode::manual) {
+        attr.manual_attr.exp_time = static_cast<float>(control.exposure_us) / 1000000.0F;
+        attr.manual_attr.again = static_cast<float>(control.analog_gain_milli) / 1000.0F;
+        attr.manual_attr.dgain = static_cast<float>(control.digital_gain_milli) / 1000.0F;
+        // Manual sensor gains are explicit; use neutral ISP gain instead of
+        // inheriting an inactive/zero manual field from automatic exposure.
+        attr.manual_attr.ispgain = 1.0F;
+      }
+      require_status(hbn_isp_set_exposure_attr(camera.isp, &attr), "set ISP exposure", camera.port);
+      bool confirmed = false;
+      const auto close = [](float got, float wanted) {
+        return std::isfinite(got) && std::abs(got - wanted) <= std::max(0.000001F, std::abs(wanted) * 0.05F);
+      };
+      for (unsigned attempt = 0; attempt < 20; ++attempt) {
+        hbn_isp_exposure_attr_t readback{};
+        require_status(hbn_isp_get_exposure_attr(camera.isp, &readback), "read back ISP exposure", camera.port);
+        confirmed = readback.mode == attr.mode && (control.exposure_mode != ExposureMode::manual ||
+            (close(readback.manual_attr.exp_time, attr.manual_attr.exp_time) &&
+             close(readback.manual_attr.again, attr.manual_attr.again) &&
+             close(readback.manual_attr.dgain, attr.manual_attr.dgain)));
+        if (confirmed) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+      }
+      if (!confirmed) throw std::runtime_error("camera" + std::to_string(camera.port) +
+                                               ": ISP exposure readback did not match requested settings");
+    }
     if (options.read_exposure) initialize_exposure_timing(camera);
   }
 
@@ -355,19 +456,73 @@ struct X5CameraGroup::Impl {
 
   int acquire(Camera& camera) noexcept {
     if (camera.leased) return -1;
+    ++camera.acquire_attempts;
+    // One unavailable output must not keep the other ISP contexts undrained.
+    // Zero timeout has BSP-specific semantics; use an explicit 1 ms bound.
+    const auto timeout = options.nv12 ? std::min(options.acquire_slice_ms, 1U) : options.acquire_slice_ms;
     const int status = hbn_vnode_getframe(options.nv12 ? camera.isp : camera.vin, 0,
-                                          options.acquire_slice_ms,
+                                          timeout,
                                           &camera.image);
+    camera.last_acquire_status = status;
     if (status == 0) {
+      camera.last_acquired_info = camera.image.info;
       camera.leased = true;
       ++statistics.acquired_frames;
       ++statistics.acquired_per_camera[camera.port];
-    }
+    } else ++camera.acquire_failures;
     return status;
   }
 
+  void log_nv12_pending(const char* reason) const noexcept {
+    std::fprintf(stderr, "NV12 %s: owned_queue_dropped=%llu\n", reason,
+                 static_cast<unsigned long long>(statistics.owned_queue_dropped_frames));
+    for (const auto& camera : cameras) {
+      if (!selected(camera.port)) continue;
+      std::fprintf(stderr,
+          "camera%u: acquired=%llu released=%llu attempts=%llu get_failures=%llu last_status=%d "
+          "leased=%u pending=%zu last_frame_id=%u last_raw_ns=%llu last_system_ns=%llu bufferindex=%d\n",
+          camera.port, static_cast<unsigned long long>(statistics.acquired_per_camera[camera.port]),
+          static_cast<unsigned long long>(statistics.released_per_camera[camera.port]),
+          static_cast<unsigned long long>(camera.acquire_attempts), static_cast<unsigned long long>(camera.acquire_failures),
+          camera.last_acquire_status, camera.leased ? 1U : 0U, camera.pending_frames.size(),
+          camera.last_acquired_info.frame_id, static_cast<unsigned long long>(camera.last_acquired_info.timestamps),
+          static_cast<unsigned long long>(camera.last_acquired_info.sys_timestamps), camera.last_acquired_info.bufferindex);
+      if (!camera.pending_frames.empty()) {
+        const auto& first = camera.pending_frames.front();
+        std::fprintf(stderr, "camera%u: pending_frame_id=%u pending_raw_ns=%llu pending_system_ns=%llu\n",
+            camera.port, first.frame_id, static_cast<unsigned long long>(first.sensor_timestamp_ns),
+            static_cast<unsigned long long>(first.system_timestamp_ns));
+      }
+    }
+  }
+
+  void drain_nv12(Camera& camera) {
+    if (acquire(camera) != 0) return;
+    // Synchronization must never keep a vendor output leased while another
+    // camera catches up: their ISP contexts share scheduling/backpressure.
+    if (camera.pending_frames.size() == kOwnedFrameCapacity) {
+      ++statistics.owned_queue_dropped_frames;
+      ++statistics.owned_queue_dropped_per_camera[camera.port];
+      if (statistics.owned_queue_dropped_frames <= 3)
+        log_nv12_pending("owned queue full; discarding newest arrival");
+      if (release(camera) != 0) throw std::runtime_error("failed to release dropped NV12 frame");
+      return;
+    }
+    OwnedRawFrame owned;
+    try { owned = copy_frame(camera); }
+    catch (...) { release(camera); throw; }
+    if (release(camera) != 0) throw std::runtime_error("failed to release copied NV12 frame");
+    camera.pending_frames.push_back(std::move(owned));
+  }
+
   int release(Camera& camera) noexcept {
-    if (!camera.leased) return 0;
+    int scaled_status = 0;
+    if (camera.scaled_leased) {
+      scaled_status = hbn_vnode_releaseframe(camera.vse, 0, &camera.scaled_image);
+      if (scaled_status == 0) camera.scaled_leased = false;
+      else std::fprintf(stderr, "camera%u: VSE release failed (%d)\n", camera.port, scaled_status);
+    }
+    if (!camera.leased) return scaled_status;
     const int status = hbn_vnode_releaseframe(options.nv12 ? camera.isp : camera.vin,
                                              0, &camera.image);
     if (status == 0) {
@@ -378,7 +533,7 @@ struct X5CameraGroup::Impl {
       std::fprintf(stderr, "camera%u: hbn_vnode_releaseframe failed (%d)\n",
                    camera.port, status);
     }
-    return status;
+    return status != 0 ? status : scaled_status;
   }
 
   bool release_selected() noexcept {
@@ -395,7 +550,7 @@ struct X5CameraGroup::Impl {
 
   int close(Camera& camera) noexcept {
     int result = release(camera);
-    if (result != 0 && camera.leased) {
+    if (result != 0 && (camera.leased || camera.scaled_leased)) {
       std::fprintf(stderr,
                    "camera%u: retrying leased frame release during close\n",
                    camera.port);
@@ -409,6 +564,21 @@ struct X5CameraGroup::Impl {
         result = -1;
       }
       camera.started = false;
+    }
+    if (camera.vse_open) {
+      if (camera.vse_started) {
+        const auto status = hbn_vnode_stop(camera.vse);
+        if (status != 0) result = status;
+        camera.vse_started = false;
+      }
+      hbn_vnode_close(camera.vse);
+      camera.vse_open = false;
+      camera.scaled_leased = false;
+    }
+    if (camera.rotation_buffer_allocated) {
+      const auto status = hb_mem_free_buf(camera.rotation_buffer.fd[0]);
+      if (status != 0) result = status;
+      camera.rotation_buffer_allocated = false;
     }
     if (camera.isp_open) {
       if (camera.leased) {
@@ -448,6 +618,7 @@ struct X5CameraGroup::Impl {
       camera.vin_in_flow = false;
       camera.isp_in_flow = false;
     }
+    camera.pending_frames.clear();
     return result;
   }
 
@@ -467,7 +638,7 @@ struct X5CameraGroup::Impl {
     return success;
   }
 
-  OwnedRawFrame copy_frame(const Camera& camera) {
+  OwnedRawFrame copy_frame(Camera& camera) {
     OwnedRawFrame output;
     output.camera_id = camera.port;
     output.frame_id = camera.image.info.frame_id;
@@ -481,41 +652,55 @@ struct X5CameraGroup::Impl {
 
     const auto& buffer = camera.image.buffer;
     if (options.nv12) {
-      // BSP provides separate plane addresses, including any vertical padding.
-      // Never infer UV from Y + width*height or transmit uninitialized padding.
-      if (buffer.format != MEM_PIX_FMT_NV12 || buffer.plane_cnt != 2 ||
-          !buffer.virt_addr[0] || !buffer.virt_addr[1] ||
-          buffer.width != static_cast<int32_t>(kWidth) ||
-          buffer.height != static_cast<int32_t>(kHeight) ||
-          buffer.stride < static_cast<int32_t>(kWidth) ||
-          output.sensor_timestamp_ns == 0) {
-        throw std::runtime_error("invalid ISP NV12 geometry, format or timestamp");
-      }
-      const auto stride = static_cast<std::size_t>(buffer.stride);
-      for (unsigned plane = 0; plane < 2; ++plane) {
-        const std::size_t rows = plane == 0 ? kHeight : kHeight / 2;
-        const std::uint64_t required = static_cast<std::uint64_t>(stride) * rows;
-        if (required > buffer.size[plane]) {
-          throw std::runtime_error("truncated ISP NV12 plane");
-        }
-        require_status(hb_mem_invalidate_buf_with_vaddr(
-                           reinterpret_cast<std::uint64_t>(buffer.virt_addr[plane]),
-                           required),
-                       "invalidate ISP NV12 plane", camera.port);
-      }
-      output.width = kWidth;
-      output.height = kHeight;
-      output.stride = kWidth;
+      if (output.sensor_timestamp_ns == 0) throw std::runtime_error("missing original ISP timestamp");
+      const auto source = read_nv12_buffer(buffer, kWidth, kHeight, camera.port);
+      const auto target = kImageResolutions[options.resolution_profile];
+      output.width = target.width;
+      output.height = target.height;
+      output.stride = target.width;
+      output.orientation = OwnedRawFrame::Orientation::rotate_90_cw;
       output.pixel_format = RawPixelFormat::nv12;
-      output.color_filter = RawColorFilter::unknown;  // already demosaiced
-      const std::size_t y_bytes = static_cast<std::size_t>(kWidth) * kHeight;
+      output.color_filter = RawColorFilter::unknown;
+      const auto y_bytes = static_cast<std::size_t>(target.width) * target.height;
       output.pixels.resize(y_bytes * 3 / 2);
-      for (unsigned plane = 0; plane < 2; ++plane) {
-        const std::size_t rows = plane == 0 ? kHeight : kHeight / 2;
-        auto* dest = output.pixels.data() + (plane == 0 ? 0 : y_bytes);
-        for (std::size_t row = 0; row < rows; ++row)
-          std::memcpy(dest + row * kWidth, buffer.virt_addr[plane] + row * stride,
-                      kWidth);
+      if (options.resolution_profile == 0) {
+        rotate_nv12_90_cw(source, {output.pixels.data(), output.pixels.data() + y_bytes,
+            target.width, target.width, y_bytes, y_bytes / 2});
+      } else {
+        // Rotate at native resolution first: all requested final widths are
+        // 16-aligned for VSE, with no crop or aspect-ratio adjustment.
+        auto& rotated = camera.rotation_buffer;
+        if (rotated.width != static_cast<int32_t>(kHeight) ||
+            rotated.height != static_cast<int32_t>(kWidth) || rotated.stride < static_cast<int32_t>(kHeight) ||
+            rotated.plane_cnt != 2 || rotated.format != MEM_PIX_FMT_NV12)
+          throw std::runtime_error("invalid allocated NV12 rotation buffer");
+        rotate_nv12_90_cw(source, {rotated.virt_addr[0], rotated.virt_addr[1],
+            static_cast<std::size_t>(rotated.stride), static_cast<std::size_t>(rotated.stride),
+            static_cast<std::size_t>(rotated.size[0]), static_cast<std::size_t>(rotated.size[1])});
+        for (unsigned plane = 0; plane < 2; ++plane) {
+          const auto bytes = static_cast<std::uint64_t>(rotated.stride) * (plane ? kWidth / 2 : kWidth);
+          if (bytes > rotated.size[plane]) throw std::runtime_error("short rotation allocation");
+          require_status(hb_mem_flush_buf_with_vaddr(reinterpret_cast<std::uint64_t>(rotated.virt_addr[plane]), bytes),
+                         "flush rotated NV12", camera.port);
+        }
+        hbn_vnode_image_t input{};
+        input.info = camera.image.info;
+        // This is the reusable feedback input slot, not the ISP pool index.
+        input.info.bufferindex = 0;
+        input.buffer = rotated;
+        require_status(hbn_vnode_sendframe(camera.vse, 0, &input), "send VSE input", camera.port);
+        require_status(hbn_vnode_getframe(camera.vse, 0, options.stalled_timeout_ms, &camera.scaled_image),
+                       "get VSE output", camera.port);
+        camera.scaled_leased = true;
+        const auto scaled = read_nv12_buffer(camera.scaled_image.buffer, target.width, target.height, camera.port);
+        for (unsigned plane = 0; plane < 2; ++plane) {
+          const auto rows = plane ? target.height / 2 : target.height;
+          const auto* src = plane ? scaled.uv : scaled.y;
+          auto* dst = output.pixels.data() + (plane ? y_bytes : 0);
+          const auto stride = plane ? scaled.uv_stride : scaled.y_stride;
+          for (std::size_t row = 0; row < rows; ++row)
+            std::memcpy(dst + row * target.width, src + row * stride, target.width);
+        }
       }
       statistics.copied_bytes += output.pixels.size();
       return output;
@@ -624,18 +809,24 @@ int X5CameraGroup::run(const RawFrameGroupCallback& callback,
           startup_notified = true;
           if (impl_->stopping(signal_stop)) break;
         }
+        if (impl_->options.nv12 && steady_now_ns() - last_complete_ns >=
+            static_cast<std::uint64_t>(impl_->options.stalled_timeout_ms) * 1000000ULL) {
+          impl_->log_nv12_pending("synchronization timeout");
+          throw std::runtime_error("no complete NV12 frame set before timeout");
+        }
         for (unsigned camera = 0; camera < kCameraCount; ++camera) {
-          if (!impl_->selected(camera) || impl_->cameras[camera].leased ||
+          if (!impl_->selected(camera) || (!impl_->options.nv12 && impl_->cameras[camera].leased) ||
               impl_->stopping(signal_stop)) {
             continue;
           }
-          (void)impl_->acquire(impl_->cameras[camera]);
+          if (impl_->options.nv12) impl_->drain_nv12(impl_->cameras[camera]);
+          else (void)impl_->acquire(impl_->cameras[camera]);
         }
         if (impl_->stopping(signal_stop)) break;
 
         bool complete = true;
         for (unsigned camera = 0; camera < kCameraCount; ++camera) {
-          if (impl_->selected(camera) && !impl_->cameras[camera].leased) {
+          if (impl_->selected(camera) && (impl_->options.nv12 ? impl_->cameras[camera].pending_frames.empty() : !impl_->cameras[camera].leased)) {
             complete = false;
           }
         }
@@ -644,37 +835,56 @@ int X5CameraGroup::run(const RawFrameGroupCallback& callback,
               static_cast<std::uint64_t>(
                   impl_->options.stalled_timeout_ms) *
                   1000000ULL) {
+            if (impl_->options.nv12) {
+              impl_->log_nv12_pending("acquisition timeout");
+              throw std::runtime_error("no complete NV12 frame set before timeout");
+            }
             throw std::runtime_error(
                 "no complete RAW frame set before timeout");
           }
           continue;
         }
 
-        unsigned oldest = 0;
-        std::uint64_t minimum = std::numeric_limits<std::uint64_t>::max();
-        std::uint64_t maximum = 0;
-        for (unsigned camera = 0; camera < kCameraCount; ++camera) {
-          if (!impl_->selected(camera)) continue;
-          const std::uint64_t timestamp =
-              impl_->cameras[camera].image.info.timestamps;
-          if (timestamp < minimum) {
-            minimum = timestamp;
-            oldest = camera;
+        std::uint64_t skew = 0;
+        while (complete) {
+          unsigned oldest = 0;
+          std::uint64_t minimum = std::numeric_limits<std::uint64_t>::max();
+          std::uint64_t maximum = 0;
+          for (unsigned camera = 0; camera < kCameraCount; ++camera) {
+            if (!impl_->selected(camera)) continue;
+            const std::uint64_t timestamp = impl_->options.nv12 ?
+                impl_->cameras[camera].pending_frames.front().sensor_timestamp_ns :
+                impl_->cameras[camera].image.info.timestamps;
+            if (timestamp < minimum) {
+              minimum = timestamp;
+              oldest = camera;
+            }
+            maximum = std::max(maximum, timestamp);
           }
-          maximum = std::max(maximum, timestamp);
-        }
-        const std::uint64_t skew = maximum - minimum;
-        impl_->statistics.maximum_observed_skew_ns =
-            std::max(impl_->statistics.maximum_observed_skew_ns, skew);
-        if (selected_count(impl_->options.camera_mask) > 1 &&
-            skew > impl_->options.maximum_skew_ns) {
-          ++impl_->statistics.skew_rejected_opportunities;
-          ++impl_->next_group_id;
-          if (impl_->release(impl_->cameras[oldest]) != 0) {
-            throw std::runtime_error("failed to release skewed RAW frame");
+          skew = maximum - minimum;
+          impl_->statistics.maximum_observed_skew_ns =
+              std::max(impl_->statistics.maximum_observed_skew_ns, skew);
+          if (selected_count(impl_->options.camera_mask) > 1 &&
+              skew > impl_->options.maximum_skew_ns) {
+            ++impl_->statistics.skew_rejected_opportunities;
+            ++impl_->next_group_id;
+            if (impl_->options.nv12) {
+              if (impl_->statistics.skew_rejected_opportunities <= 3)
+                impl_->log_nv12_pending("rejecting original timestamp skew");
+              auto& pending = impl_->cameras[oldest].pending_frames;
+              pending.pop_front();
+              // Re-evaluate available owned fronts without waiting for another
+              // round of arrivals, until a valid set or an empty queue is found.
+              if (pending.empty()) complete = false;
+              continue;
+            }
+            if (impl_->release(impl_->cameras[oldest]) != 0)
+              throw std::runtime_error("failed to release skewed RAW frame");
+            complete = false;
           }
-          continue;
+          break;
         }
+        if (!complete) continue;
         impl_->statistics.maximum_accepted_skew_ns =
             std::max(impl_->statistics.maximum_accepted_skew_ns, skew);
 
@@ -685,7 +895,10 @@ int X5CameraGroup::run(const RawFrameGroupCallback& callback,
         try {
           for (unsigned camera = 0; camera < kCameraCount; ++camera) {
             if (impl_->selected(camera)) {
-              set.frames[camera] = impl_->copy_frame(impl_->cameras[camera]);
+              if (impl_->options.nv12) {
+                auto& pending = impl_->cameras[camera].pending_frames;
+                set.frames[camera] = std::move(pending.front()); pending.pop_front();
+              } else set.frames[camera] = impl_->copy_frame(impl_->cameras[camera]);
             }
           }
           callback_requested_stop = !callback(std::move(set));

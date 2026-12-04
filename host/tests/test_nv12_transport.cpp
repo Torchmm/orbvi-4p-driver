@@ -42,6 +42,7 @@ int main() {
   f.width=4; f.height=2; f.stride=6; f.pixels=p; f.pixel_format=board::RawPixelFormat::nv12;
   f.sensor_timestamp_ns=1000; f.system_timestamp_ns=2000;
   f.exposure_duration_us=420; f.exposure_duration_valid=true;
+  f.orientation=board::OwnedRawFrame::Orientation::rotate_90_cw;
   f.time_sync.clock_domain=TimestampClockDomain::board_monotonic;
   f.time_sync.raw_timestamp_ns=1000; f.time_sync.session_id=id;
   f.time_sync.sync_generation=7; f.time_sync.sync_age_ms=22;
@@ -57,6 +58,12 @@ int main() {
   assert(d.pixel_format==PixelFormat::nv12 && d.exposure_duration_us==420 && d.exposure_duration_valid);
   assert(d.time_sync.raw_timestamp_ns==1000 && d.time_sync.sync_generation==7 && d.time_sync.session_id==id);
   assert(d.system_timestamp_ns==2000 && d.sync_group_id==42);
+  assert(d.orientation==ImageOrientation::rotate_90_cw);
+  // Stored orientation is descriptive: a zero-rotation receiver must preserve
+  // the board's actual dimensions and UV ordering, without rotating again.
+  assert(ros2::prepare_image(d, payload+image_descriptor_size(2), d.data_size,
+                            ros2::Rotation::deg0,out,error));
+  assert(out.width==4 && out.height==2 && out.data==p);
   assert(crc32_iso_hdlc(payload+image_descriptor_size(d.payload_version),d.data_size)==d.data_crc32);
   Message image_message;
   image_message.header=header;

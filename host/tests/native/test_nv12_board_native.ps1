@@ -27,7 +27,7 @@ $commands = @"
 @echo off
 call "$VsEnvironment" >nul
 if errorlevel 1 exit /b 1
-cl /nologo /std:c++17 /EHsc /utf-8 /I"$compat" /Iprotocol/include /Ihost/include /Iboard/include /Iboard/vendor/x5/include board/src/x5_camera_group.cpp board/tests/test_x5_camera_group_stub.cpp /Fobuild-native-nv12/board-stubs/ /Fe"$build/test-board.exe"
+cl /nologo /std:c++17 /EHsc /utf-8 /I"$compat" /Iprotocol/include /Ihost/include /Iboard/include /Iboard/vendor/x5/include board/src/x5_camera_group.cpp board/src/nv12_transform.cpp board/tests/test_x5_camera_group_stub.cpp /Fobuild-native-nv12/board-stubs/ /Fe"$build/test-board.exe"
 if errorlevel 1 exit /b 1
 "$build/test-board.exe"
 if errorlevel 1 exit /b 1

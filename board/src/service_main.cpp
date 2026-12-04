@@ -1,4 +1,6 @@
 #include "orbvi_usb/control_protocol.hpp"
+#include "orbvi_usb/board/device_control_manager.hpp"
+#include "orbvi_usb/board/time_metadata_service.hpp"
 #include "orbvi_usb/protocol.hpp"
 
 #include <algorithm>
@@ -12,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <poll.h>
 #include <stdexcept>
 #include <string>
@@ -26,6 +29,7 @@
 #include <vector>
 
 namespace usb = orbvi::usb;
+namespace board = orbvi::usb::board;
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
@@ -38,6 +42,7 @@ extern "C" void on_signal(int signal_number) {
 }
 
 struct Options {
+  std::string parameters_file = "/userdata/orbvi-usb/device-parameters.bin";
   std::string socket_path = "/run/x5-usb-gadget/bulk.sock";
   std::string producer_path;
   std::string state_dir = "/userdata/orbvi-usb/service-state";
@@ -117,7 +122,9 @@ Options parse_options(int argc, char** argv) {
   Options options;
   for (int index = 1; index < argc; ++index) {
     const std::string argument(argv[index]);
-    if (argument == "--socket") {
+    if (argument == "--parameters-file") {
+      options.parameters_file = value(argc, argv, index);
+    } else if (argument == "--socket") {
       options.socket_path = value(argc, argv, index);
     } else if (argument == "--producer") {
       options.producer_path = value(argc, argv, index);
@@ -181,7 +188,7 @@ Options parse_options(int argc, char** argv) {
   if (options.help) return options;
   if (options.socket_path.empty() || options.producer_path.empty() ||
       options.state_dir.empty() || options.log_dir.empty() ||
-      options.generation_file.empty()) {
+      options.generation_file.empty() || options.parameters_file.empty()) {
     throw std::invalid_argument("socket, producer, state, log and generation paths are required");
   }
   if (options.minimum_lease_ms == 0 ||
@@ -246,6 +253,7 @@ void usage(std::ostream& output, const char* executable) {
          "connection, waits idle for USB START, and launches the Producer with\n"
          "an inherited write descriptor. It never changes Gadget/configfs.\n\n"
          "  --socket PATH              x5-bulkd socket\n"
+         "  --parameters-file PATH     persistent device settings (outside releases)\n"
          "  --producer PATH            immutable orbvi-usb-producer binary\n"
          "  --state-dir DIR            lock/PID/current state directory\n"
          "  --log-dir DIR              retained per-attempt Producer logs\n"
@@ -355,7 +363,23 @@ class Service {
       : options_(std::move(options)),
         boot_id_(read_boot_id()),
         parser_(&Service::on_request_static, this),
-        service_started_ns_(monotonic_ns()) {}
+        service_started_ns_(monotonic_ns()) {
+    usb::DeviceParameters defaults;
+    defaults.trigger_hz = options_.producer_trigger_frequency_hz;
+    parameters_ = std::make_unique<board::DeviceControlManager>(options_.parameters_file,
+        defaults, options_.producer_image_transport == "nv12-bulk");
+    if (!parameters_->load_error().empty())
+      std::cerr << "orbvi-usb-service: invalid persisted parameters; using defaults: "
+                << parameters_->load_error() << '\n';
+    board::BoardTimeMetadataServiceOptions time;
+    time.pps_assert_path = options_.producer_time_pps_assert;
+    time.ntpd_refid = options_.producer_time_refid;
+    time.source_capture_uncertainty_ns = options_.producer_time_capture_uncertainty_ns;
+    if (options_.producer_time_authority == "disabled") time.authority = board::BoardTimeAuthority::disabled;
+    else if (options_.producer_time_authority == "simulated-mcu") time.authority = board::BoardTimeAuthority::simulated_mcu;
+    else if (options_.producer_time_authority == "trusted-gnss") time.authority = board::BoardTimeAuthority::trusted_gnss;
+    time_status_ = std::make_unique<board::BoardTimeMetadataService>(time, boot_id_);
+  }
 
   int run() {
     fs::create_directories(options_.state_dir);
@@ -378,6 +402,9 @@ class Service {
       reap_child();
       enforce_lease();
       maybe_restart_child();
+      // Remain single-threaded before fork/exec. The observer never owns UART
+      // or PPS and has a bounded ntpq query even with no Producer running.
+      time_status_->poll_status();
       if (socket_fd_ < 0) {
         connect_socket();
         if (socket_fd_ < 0) {
@@ -454,6 +481,11 @@ class Service {
   }
 
   void set_state(const std::string& state) {
+    if (state == "streaming") control_state_ = usb::ControlState::streaming;
+    else if (state == "starting" || state == "restarting") control_state_ = usb::ControlState::starting;
+    else if (state == "stopping") control_state_ = usb::ControlState::stopping;
+    else if (state == "fault") control_state_ = usb::ControlState::fault;
+    else control_state_ = usb::ControlState::idle;
     write_text(fs::path(options_.state_dir) / "state", state);
   }
 
@@ -536,8 +568,25 @@ class Service {
     return true;
   }
 
-  bool send_response(const usb::ControlResponse& response) {
-    if (socket_fd_ < 0 || child_pid_ > 0) return false;
+  bool send_response(const usb::ControlResponse& response,
+                     const std::vector<std::uint8_t>* body = nullptr) {
+    std::vector<std::uint8_t> payload;
+    if (body) payload = usb::encode_device_reply(response, *body);
+    else {
+      const auto legacy = usb::encode_control_response_payload(response);
+      payload.assign(legacy.begin(), legacy.end());
+    }
+    if (socket_fd_ < 0) return false;
+    if (child_pid_ > 0) {
+      // Only the Producer's encoder may reserve sequences or write Bulk IN.
+      // A private packet preserves payload boundaries without copying images.
+      const auto count = ::send(reply_fd_, payload.data(), payload.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+      if (count != static_cast<ssize_t>(payload.size())) {
+        std::cerr << "orbvi-usb-service: control reply relay unavailable/full\n";
+        return false;
+      }
+      return true;
+    }
     const auto session_id = random_id();
     std::vector<std::uint8_t> session_payload(usb::kSessionPayloadV1Size, 0);
     usb::store_le32(session_payload.data() + 0, 1);
@@ -551,13 +600,11 @@ class Service {
     const auto session = usb::encode_v2_record(
         usb::MessageType::session, usb::kV2FlagSessionInitial, 0,
         monotonic_ns(), usb::SessionId{session_id}, session_payload, true);
-    const auto control_payload = usb::encode_control_response_payload(response);
-    const std::vector<std::uint8_t> payload(control_payload.begin(),
-                                             control_payload.end());
     const auto command = usb::encode_v2_record(
         usb::MessageType::command, 0, 1, monotonic_ns(),
         usb::SessionId{session_id}, payload);
-    return send_all(session.data(), session.size()) &&
+    const std::uint8_t flush = 0;
+    return send_all(&flush, 1) && send_all(session.data(), session.size()) &&
            send_all(command.data(), command.size());
   }
 
@@ -592,8 +639,7 @@ class Service {
           response.opcode = request.opcode;
           response.request_id = request.request_id;
           response.status = usb::ControlStatus::invalid_request;
-          response.state = child_pid_ > 0 ? usb::ControlState::streaming
-                                          : usb::ControlState::idle;
+          response.state = control_state_;
           send_response(response);
           return;
         }
@@ -603,6 +649,15 @@ class Service {
         }
         if (child_pid_ > 0 || desired_streaming_) {
           // Never emit a response concurrently with Producer X5US writes.
+          return;
+        }
+        std::string configuration_error;
+        if (!parameters_->prepare_startup(fs::path(options_.state_dir) / "producer.parameters.bin", configuration_error)) {
+          usb::ControlResponse failed;
+          failed.opcode = request.opcode; failed.request_id = request.request_id;
+          failed.status = usb::ControlStatus::storage_error;
+          std::cerr << "orbvi-usb-service: " << configuration_error << '\n';
+          send_response(failed);
           return;
         }
         active_request_id_ = request.request_id;
@@ -634,26 +689,50 @@ class Service {
         usb::ControlResponse response;
         response.opcode = request.opcode;
         response.request_id = request.request_id;
-        response.status = was_streaming ? usb::ControlStatus::accepted
+        response.status = child_pid_ > 0 ? usb::ControlStatus::busy : was_streaming ? usb::ControlStatus::accepted
                                         : usb::ControlStatus::already_in_state;
-        response.state = usb::ControlState::idle;
+        response.state = child_pid_ > 0 ? usb::ControlState::fault : usb::ControlState::idle;
         response.restart_count = restart_count_;
         send_response(response);
         active_request_id_ = 0;
-        set_state("idle");
+        set_state(child_pid_ > 0 ? "fault" : "idle");
         return;
       }
       case usb::ControlOpcode::status:
-        if (child_pid_ <= 0) {
+        {
           usb::ControlResponse response;
           response.opcode = request.opcode;
           response.request_id = request.request_id;
           response.status = usb::ControlStatus::accepted;
-          response.state = usb::ControlState::idle;
+          response.state = control_state_;
+          response.producer_pid = child_pid_ > 0 ? static_cast<std::uint32_t>(child_pid_) : 0;
           response.restart_count = restart_count_;
           send_response(response);
         }
         return;
+      case usb::ControlOpcode::get_parameters:
+      case usb::ControlOpcode::set_parameter:
+      case usb::ControlOpcode::save_parameters:
+      case usb::ControlOpcode::get_time_status: {
+        usb::ControlResponse response;
+        response.opcode = request.opcode; response.request_id = request.request_id;
+        response.state = control_state_;
+        response.producer_pid = child_pid_ > 0 ? static_cast<std::uint32_t>(child_pid_) : 0;
+        response.restart_count = restart_count_;
+        response.status = usb::ControlStatus::accepted;
+        std::vector<std::uint8_t> body;
+        if (request.opcode == usb::ControlOpcode::get_time_status) {
+          if (request.camera_mask || request.flags || request.maximum_skew_ns || request.lease_timeout_ms)
+            response.status = usb::ControlStatus::invalid_request;
+          else body = usb::encode_time_status(time_status_->status());
+        } else {
+          const auto result = parameters_->handle(request);
+          response.status = result.status; body = result.body;
+          if (!result.error.empty()) std::cerr << "orbvi-usb-service: " << result.error << '\n';
+        }
+        send_response(response, &body);
+        return;
+      }
     }
   }
 
@@ -679,8 +758,15 @@ class Service {
       set_state("fault");
       return;
     }
+    int reply_fds[2];
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, reply_fds) != 0) {
+      ::close(log_fd);
+      std::cerr << error_text("socketpair control replies") << '\n';
+      desired_streaming_ = false; set_state("fault"); return;
+    }
     const pid_t child = ::fork();
     if (child < 0) {
+      ::close(reply_fds[0]); ::close(reply_fds[1]);
       ::close(log_fd);
       std::cerr << error_text("fork Producer") << '\n';
       desired_streaming_ = false;
@@ -688,6 +774,9 @@ class Service {
       return;
     }
     if (child == 0) {
+      ::close(reply_fds[0]);
+      const int reply_flags = ::fcntl(reply_fds[1], F_GETFD, 0);
+      if (reply_flags < 0 || ::fcntl(reply_fds[1], F_SETFD, reply_flags & ~FD_CLOEXEC) < 0) _exit(126);
       ::setpgid(0, 0);
       const int null_fd = ::open("/dev/null", O_RDONLY);
       if (null_fd >= 0) {
@@ -706,7 +795,7 @@ class Service {
       const std::string maximum_skew =
           std::to_string(active_request_.maximum_skew_ns);
       const std::string trigger_frequency =
-          std::to_string(options_.producer_trigger_frequency_hz);
+          std::to_string(parameters_->snapshot().startup.trigger_hz);
       const std::string time_capture_uncertainty =
           std::to_string(options_.producer_time_capture_uncertainty_ns);
       std::vector<std::string> arguments{
@@ -722,6 +811,8 @@ class Service {
           "--post-send-hold-ms", "0",
           "--probe-pixels", "262144",
           "--socket-fd", socket_fd,
+          "--control-response-fd", std::to_string(reply_fds[1]),
+          "--parameters-file", (fs::path(options_.state_dir) / "producer.parameters.bin").string(),
           "--socket-write-mode", "gather",
           "--socket-io-mode", options_.producer_socket_io_mode,
           "--thread-affinity-profile",
@@ -752,6 +843,9 @@ class Service {
       ::execv(options_.producer_path.c_str(), argv.data());
       _exit(127);
     }
+    ::close(reply_fds[1]);
+    if (reply_fd_ >= 0) ::close(reply_fd_);
+    reply_fd_ = reply_fds[0];
     ::close(log_fd);
     ::setpgid(child, child);
     child_pid_ = child;
@@ -776,6 +870,8 @@ class Service {
     }
     const pid_t exited = child_pid_;
     child_pid_ = -1;
+    if (reply_fd_ >= 0) ::close(reply_fd_);
+    reply_fd_ = -1;
     write_text(fs::path(options_.state_dir) / "producer.pid", "0");
     const int exit_code = WIFEXITED(status) ? WEXITSTATUS(status)
                                            : 128 + WTERMSIG(status);
@@ -839,7 +935,7 @@ class Service {
     desired_streaming_ = false;
     stop_child(SIGINT, std::chrono::seconds(10));
     active_request_id_ = 0;
-    set_state("idle");
+    set_state(child_pid_ > 0 ? "fault" : "idle");
   }
 
   void maybe_restart_child() {
@@ -855,6 +951,9 @@ class Service {
   }
 
   Options options_;
+  std::unique_ptr<board::DeviceControlManager> parameters_;
+  std::unique_ptr<board::BoardTimeMetadataService> time_status_;
+  usb::ControlState control_state_ = usb::ControlState::idle;
   std::array<std::uint8_t, 16> boot_id_{};
   usb::ControlRequestParser parser_;
   usb::ControlRequest active_request_{};
@@ -863,6 +962,7 @@ class Service {
   std::uint64_t service_generation_ = 0;
   int lock_fd_ = -1;
   int socket_fd_ = -1;
+  int reply_fd_ = -1;
   pid_t child_pid_ = -1;
   bool desired_streaming_ = false;
   Clock::time_point lease_deadline_{};

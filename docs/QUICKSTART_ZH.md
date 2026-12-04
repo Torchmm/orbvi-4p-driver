@@ -2,6 +2,8 @@
 
 本文覆盖 Ubuntu 环境准备、ROS2 编译、USB 权限、手动运行、固定目录部署和可选 systemd 自启动。板端安装见 [板端编译与部署](OPERATIONS.md)。当前默认只发布四目 NV12 图像组、IMU 和诊断，不提供 CameraInfo 或相机内外参。
 
+**首次联调先看 [机载端简明部署入口](../host/README.md)**：包含 Humble/Jazzy 环境选择和当前 USB2 低带宽步骤。本文后续命令以 Ubuntu 24.04 / Jazzy 为例；不要将该 ROS 路径直接用于 Ubuntu 22.04 / Humble。当前已验证 Windows USB2 数据链路，共用协议测试通过；目标机 ROS2 完整编译与实际话题发布仍须验证。
+
 ## 1. 执行位置和部署方式
 
 以下命令在 **机载电脑的 Ubuntu Bash 终端**执行，推荐在机载电脑本机原生编译。系统采用 Ubuntu 24.04、ROS2 Jazzy，架构可为 amd64 或 arm64；系统支持与安装方式以 [Jazzy 官方文档](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html)为准。
@@ -74,10 +76,10 @@ ros-base 足够运行接收程序，不要求安装桌面/RViz。主机接收路
 
 ## 3. 放置源码和安装包依赖
 
-将完整工程复制到例如 `$HOME/src/orbvi_usb-main`。当前 CMake 按仓库相对位置使用 protocol 和 host 实现，不能只将 ROS src 单独复制到其他工作区。无需复制其他机器生成的 build/install/log。
+将完整工程复制到例如 `$HOME/orbvi-4p-driver`。当前 CMake 按仓库相对位置使用 protocol 和 host 实现，不能只将 ROS src 单独复制到其他工作区。无需复制其他机器生成的 build/install/log。
 
 ```bash
-repo_dir="$HOME/src/orbvi_usb-main"
+repo_dir="$HOME/orbvi-4p-driver"
 cd "$repo_dir"
 test -f protocol/include/orbvi_usb/protocol.hpp
 test -f host/ros2_ws/src/orbvi_usb_ros/package.xml
@@ -101,10 +103,10 @@ rosdep update 用普通用户执行。安装失败时先处理缺失项，依赖
 打开没有 source 旧 ORBVI 安装目录的新终端，在仓库根目录执行：
 
 ```bash
-repo_dir="$HOME/src/orbvi_usb-main"
+repo_dir="$HOME/orbvi-4p-driver"
 cd "$repo_dir"
 source /opt/ros/jazzy/setup.bash
-./host/build_ros.sh --test --cmake-args -DCMAKE_BUILD_TYPE=Release
+bash ./host/build_ros.sh --test --cmake-args -DCMAKE_BUILD_TYPE=Release
 source "$repo_dir/host/ros2_ws/install/setup.bash"
 ros2 pkg prefix orbvi_usb_msgs
 ros2 pkg prefix orbvi_usb_ros
@@ -127,7 +129,7 @@ ros2 interface show orbvi_usb_msgs/msg/ImageGroup
 
 ```bash
 export CMAKE_BUILD_PARALLEL_LEVEL=2
-./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release
+bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release
 ```
 
 更换源码绝对路径、编译器或 ROS 版本后使用干净构建目录，不沿用其他机器缓存。消息已移除 CameraInfo，升级后下游订阅程序也必须重编译。软件测试不代替 USB、相机和授时实机验收。
@@ -136,23 +138,23 @@ export CMAKE_BUILD_PARALLEL_LEVEL=2
 
 ### 5.1 确认板端和链路
 
-板端应已安装配套程序和厂家数据桥，常驻服务运行，模式 nv12-bulk、触发 10 Hz、ISP tuning 有效。检查方法见 [板端手册](OPERATIONS.md)。主机启动不能替代板端安装或切换板端图像模式。
+板端应已安装配套程序和厂家数据桥，常驻服务运行、模式 nv12-bulk、ISP tuning 有效。默认触发 10 Hz，已有有效保存参数时优先使用它。检查方法见 [板端手册](OPERATIONS.md)。主机启动不会替代板端安装，也不会设置板端分辨率或帧率。
 
 ```bash
 lsusb
 lsusb -t
 ```
 
-常见 VID 为 3652，PID 为 1056 或 1055。下面以 `3652:1056` 为例，按实际枚举值替换。链路应显示 SuperSpeed（例如 5000M），不是 480M；默认 usb.require_superspeed 会拒绝 USB2。
+常见 VID 为 3652，PID 为 1056 或 1055。下面以 `3652:1056` 为例，按实际枚举值替换。满尺寸运行应显示 SuperSpeed（例如 5000M）；480M 是 USB2。默认 `usb.require_superspeed: true` 会拒绝 USB2；使用当前低带宽链路时，先在板端 SAVE 640×544/5 Hz，再按 [USB2 联调步骤](../host/README.md#usb2-低带宽联调)将独立主机 YAML 的该项改为 false，用 `config:=...` 启动。只放开速率检查不会降低板端数据量。
 
 ### 5.2 临时权限：首次调试使用
 
 在仓库根目录，用之后运行 ROS2 的同一普通用户执行：
 
 ```bash
-./scripts/usb_device_acl.sh status 3652:1056
-./scripts/usb_device_acl.sh grant 3652:1056
-./scripts/usb_device_acl.sh status 3652:1056
+bash ./scripts/usb_device_acl.sh status 3652:1056
+bash ./scripts/usb_device_acl.sh grant 3652:1056
+bash ./scripts/usb_device_acl.sh status 3652:1056
 ```
 
 以普通运行用户调用即可，脚本仅在设置 ACL 时调用 sudo，并通过 SUDO_USER 或当前登录名识别授权用户；直接以 root 身份运行且没有普通用户上下文时会拒绝。USB 重插/重新枚举后需重新 grant。脚本要求同 VID:PID 只匹配一台设备，首次调试先只接一台板卡。
@@ -177,7 +179,7 @@ sudo udevadm control --reload-rules
 ### 6.1 启动终端
 
 ```bash
-repo_dir="$HOME/src/orbvi_usb-main"
+repo_dir="$HOME/orbvi-4p-driver"
 source /opt/ros/jazzy/setup.bash
 source "$repo_dir/host/ros2_ws/install/setup.bash"
 export ROS_DOMAIN_ID=0
@@ -191,7 +193,7 @@ ros2 launch orbvi_image_proc orbvi_nv12.launch.py
 另开终端，加载同一环境和相同 ROS_DOMAIN_ID：
 
 ```bash
-repo_dir="$HOME/src/orbvi_usb-main"
+repo_dir="$HOME/orbvi-4p-driver"
 source /opt/ros/jazzy/setup.bash
 source "$repo_dir/host/ros2_ws/install/setup.bash"
 export ROS_DOMAIN_ID=0
@@ -204,7 +206,7 @@ ros2 topic echo /orbvi/diagnostics
 
 | 默认业务话题 | 类型 | 发布端 QoS | 检查内容 |
 | --- | --- | --- | --- |
-| /orbvi/image_group | orbvi_usb_msgs/msg/ImageGroup | best_effort，深度 2 | 四路完整 NV12、约 10 Hz 组频率、时间戳和会话 |
+| /orbvi/image_group | orbvi_usb_msgs/msg/ImageGroup | best_effort，深度 2 | 四路完整 NV12、对应板端设置的组频率（低带宽档约 5 Hz）、时间戳和会话 |
 | /orbvi/imu0 | sensor_msgs/msg/Imu | reliable，默认深度 5 | 加速度/角速度连续、时间来源正确 |
 | /orbvi/diagnostics | diagnostic_msgs/msg/DiagnosticArray | reliable，深度 10 | USB、组帧、队列/丢弃、授时，默认约 1 Hz |
 
@@ -228,9 +230,9 @@ ros2 launch orbvi_image_proc orbvi_nv12.launch.py \
   config:="$HOME/.config/orbvi/orbvi_usb_nv12.yaml"
 ```
 
-退出已有接收器后再运行。编辑复制的文件并重启节点，保留顶层 `orbvi_usb_ros: ros__parameters:` 结构。常用设置为 USB 选择、旋转、话题、队列和时间策略。默认四路顺时针旋转 90°，板端 1088×1280 转成主机 1280×1088，这是图像坐标变化，不是外参标定。
+退出已有接收器后再运行。编辑复制的文件并重启节点，保留顶层 `orbvi_usb_ros: ros__parameters:` 结构。常用设置为 USB 选择、话题、队列和时间策略。板端已经旋转并按选定分辨率输出，机载端使用 `cameras.rotation_degrees: [0, 0, 0, 0]`，不再旋转。默认1280×1088，其余档位直接沿用USB描述符宽高。升级时，曾复制到用户目录的旧 YAML 也必须把四个90改成0。
 
-正式运行保持 cameras.publish_individual=false、image_group.enabled=true、image_group.reliability=best_effort、time.selection_policy=device_or_board。帧率在板端 GPIO 配置中控制，主机订阅器/诊断周期不会改变采集频率。
+正式运行保持 cameras.publish_individual=false、image_group.enabled=true、image_group.reliability=best_effort、time.selection_policy=device_or_board。帧率由板端保存参数或服务默认 GPIO 配置控制，主机订阅器/诊断周期不会改变采集频率。
 
 仅显示调试需要独立图像时，先退出默认 launch，再显式启用：
 
@@ -247,7 +249,7 @@ ros2 launch orbvi_image_proc orbvi_nv12.launch.py publish_derived_images:=true
 打开新终端，只加载 ROS 基础环境，设置唯一版本。可将 ID 改成与板端配套的发布版本：
 
 ```bash
-repo_dir="$HOME/src/orbvi_usb-main"
+repo_dir="$HOME/orbvi-4p-driver"
 host_release_id="orbvi-nv12-$(date -u +%Y%m%dT%H%M%SZ)"
 host_build_root="$repo_dir/.build-all/host-releases/$host_release_id"
 host_install="/opt/orbvi/$host_release_id"

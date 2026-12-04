@@ -1,4 +1,5 @@
 #include "orbvi_usb/board/async_publisher.hpp"
+#include "orbvi_usb/board/producer_control_startup.hpp"
 #include "orbvi_usb/board/generation_store.hpp"
 #include "orbvi_usb/board/gpio_trigger.hpp"
 #include "orbvi_usb/board/iio_source.hpp"
@@ -7,6 +8,7 @@
 #include "orbvi_usb/board/time_metadata_service.hpp"
 #include "orbvi_usb/board/wire_encoder.hpp"
 #include "orbvi_usb/board/x5_camera_group.hpp"
+#include "orbvi_usb/board/device_parameter_store.hpp"
 
 #include "isp_feature/isp_pattern.h"
 
@@ -32,6 +34,9 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#ifndef _WIN32
+#include <sys/socket.h>
+#endif
 
 namespace board = orbvi::usb::board;
 
@@ -53,6 +58,9 @@ enum class ImageTransport {
 };
 
 struct Options {
+  std::string parameters_file;
+  int control_response_fd = -1;
+  orbvi::usb::DeviceParameters device_parameters;
   std::uint32_t camera_mask = 0x0fU;
   bool external_trigger = true;
   bool software_trigger = false;
@@ -273,6 +281,13 @@ Options parse_options(int argc, char** argv) {
       }
     } else if (argument == "--raw8-uvc-socket") {
       options.raw8_uvc.socket_path = require_value(argc, argv, index);
+    } else if (argument == "--parameters-file") {
+      options.parameters_file = require_value(argc, argv, index);
+    } else if (argument == "--control-response-fd") {
+      const auto fd = parse_integer<std::uint32_t>(require_value(argc, argv, index), "--control-response-fd");
+      if (fd > static_cast<std::uint32_t>(std::numeric_limits<int>::max()))
+        throw std::invalid_argument("--control-response-fd is too large");
+      options.control_response_fd = static_cast<int>(fd);
     } else if (argument == "--socket-fd") {
       const auto fd = parse_integer<std::uint32_t>(
           require_value(argc, argv, index), "--socket-fd");
@@ -687,6 +702,8 @@ int run(const Options& options) {
   camera_options.external_trigger = options.external_trigger;
   camera_options.read_exposure = options.read_exposure;
   camera_options.nv12 = options.image_transport == ImageTransport::nv12_bulk;
+  camera_options.exposure_settings = options.device_parameters.cameras;
+  camera_options.resolution_profile = options.device_parameters.resolution_profile;
   camera_options.isp_calibration_path = options.tuning_path;
   camera_options.maximum_groups = options.maximum_groups;
   camera_options.maximum_skew_ns = options.maximum_skew_ns;
@@ -776,7 +793,14 @@ int run(const Options& options) {
 
   PipelineState state;
   std::optional<board::Raw10Alignment> resolved_alignment;
-  bool publisher_started = false;
+  // The service already considers this child the sole Bulk IN writer. Start
+  // its control/SESSION path before camera warmup can block or fail. This does
+  // not make camera alignment or the sensor streaming boundary ready.
+  bool publisher_started =
+      board::start_publisher_for_control_replies(publisher, publisher_options);
+  bool image_layout_ready = false;
+  if (publisher_started)
+    std::cerr << "control reply writer started before camera readiness\n";
   bool trigger_started = false;
   bool first_trigger_pulse = false;
   bool trigger_paused = false;
@@ -801,7 +825,7 @@ int run(const Options& options) {
     const int result = camera.run(
         [&](board::RawFrameGroup&& group) {
           try {
-            if (!publisher_started) {
+            if (!image_layout_ready) {
               if (!camera_options.nv12) {
               for (unsigned camera_id = 0; camera_id < group.frames.size();
                    ++camera_id) {
@@ -829,9 +853,12 @@ int run(const Options& options) {
                 throw std::runtime_error("RAW group contains no selected frame");
               }
               }
-              publisher.start();
+              if (!publisher_started) {
+                publisher.start();
+                publisher_started = true;
+              }
               if (raw8_uvc_publisher) raw8_uvc_publisher->start();
-              publisher_started = true;
+              image_layout_ready = true;
               {
                 std::lock_guard<std::mutex> lock(state.mutex);
                 state.alignment_ready = true;
@@ -1022,7 +1049,7 @@ int run(const Options& options) {
         interrupted_signal == 0;
   }
   if (camera_failed_before_alignment) {
-    fail(state, "camera exited before RAW10 alignment and publisher startup");
+    fail(state, "camera exited before a complete group and image-layout validation");
   }
 
   // Startup pulses are required for hbn_vflow_start and for obtaining a
@@ -1542,10 +1569,38 @@ int run(const Options& options) {
 
 int main(int argc, char** argv) {
   try {
-    const Options options = parse_options(argc, argv);
+    Options options = parse_options(argc, argv);
     if (options.help) {
       usage(std::cout, argv[0]);
       return 0;
+    }
+    if (!options.parameters_file.empty()) {
+      std::uint32_t revision = 0;
+      std::string error;
+      if (!board::load_device_parameters(options.parameters_file, options.device_parameters, revision, error))
+        throw std::runtime_error("cannot load startup parameters: " + error);
+      options.trigger.frequency_hz = options.device_parameters.trigger_hz;
+      options.iio.sample_rate_hz = options.device_parameters.imu_hz;
+      std::cerr << "device_parameters_revision=" << revision << " trigger_hz="
+                << options.trigger.frequency_hz << " imu_hz=" << options.iio.sample_rate_hz
+                << " resolution_profile=" << options.device_parameters.resolution_profile << '\n';
+    }
+    if (options.control_response_fd >= 0) {
+      const int fd = options.control_response_fd;
+      int type = 0; socklen_t size = sizeof(type);
+      if (::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) != 0 || type != SOCK_SEQPACKET)
+        throw std::invalid_argument("control response descriptor is not SOCK_SEQPACKET");
+      options.publisher.next_control_reply = [fd] {
+        std::array<std::uint8_t, 557> bytes{};
+        ssize_t count;
+        do { count = ::recv(fd, bytes.data(), bytes.size(), MSG_DONTWAIT | MSG_TRUNC); }
+        while (count < 0 && errno == EINTR);
+        if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+          throw std::runtime_error("control reply receive failed");
+        if (count > 556) throw std::runtime_error("oversized control reply");
+        if (count <= 0) return std::vector<std::uint8_t>{};
+        return std::vector<std::uint8_t>(bytes.begin(), bytes.begin() + count);
+      };
     }
     install_signal_handlers();
     return run(options);

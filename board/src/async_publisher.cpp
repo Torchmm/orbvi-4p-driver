@@ -1385,7 +1385,13 @@ void AsyncPublisher::run() noexcept {
       while (index < pending_imus.size()) {
         try {
           auto& record = imu_record_buffers[record_count];
-          encoder->imu(pending_imus[index], record);
+          // Match standalone IMU encoding: the mapper carries the boot ID,
+          // while each emitted v3 snapshot must carry this transport session.
+          ImuSample session_sample = pending_imus[index];
+          if (options_.session.imu_payload_version >= 3) {
+            session_sample.time_sync.session_id = encoder->session_id();
+          }
+          encoder->imu(session_sample, record);
           imu_slices[record_count] = ByteSlice{record.data(), record.size()};
           ++record_count;
           ++index;
@@ -1426,6 +1432,17 @@ void AsyncPublisher::run() noexcept {
       }
 
       if (!current_group) {
+        bool reply_failed = false;
+        if (options_.next_control_reply) {
+          for (unsigned i = 0; i < 4; ++i) {
+            auto payload = options_.next_control_reply();
+            if (payload.empty()) break;
+            const auto now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now().time_since_epoch()).count());
+            if (!write_encoded(encoder->command(payload, now))) { reply_failed = true; break; }
+          }
+        }
+        if (reply_failed) continue;
         if (Clock::now() >= next_session && !send_periodic_session()) continue;
         RawFrameGroup group;
         if (take_queued_group(group)) {
@@ -1452,7 +1469,9 @@ void AsyncPublisher::run() noexcept {
             imu_queue_.pop_front();
             have_imu = true;
           } else {
-            condition_.wait_until(lock, next_session, [this] {
+            const auto wake = options_.next_control_reply
+                ? std::min(next_session, Clock::now() + std::chrono::milliseconds(20)) : next_session;
+            condition_.wait_until(lock, wake, [this] {
               return stopping_ || fatal_ || !image_queue_.empty() ||
                      !imu_queue_.empty() || post_send_hold_requested_;
             });
@@ -1469,6 +1488,16 @@ void AsyncPublisher::run() noexcept {
       // image preparation: current group, bounded IMU burst, optional periodic
       // SESSION, then the look-ahead group. The live encoder is never touched
       // by the preparation thread.
+      std::vector<std::vector<std::uint8_t>> control_records;
+      if (options_.next_control_reply) {
+        for (unsigned i = 0; i < 4; ++i) {
+          auto payload = options_.next_control_reply();
+          if (payload.empty()) break;
+          const auto now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+              Clock::now().time_since_epoch()).count());
+          control_records.push_back(encoder->command(payload, now));
+        }
+      }
       stage_imus();
       const std::size_t imu_record_count = encode_pending_imus();
       std::vector<std::uint8_t> periodic_record;
@@ -1527,6 +1556,11 @@ void AsyncPublisher::run() noexcept {
         current_group.reset();
       }
 
+      if (!transfer_failed && !stopped()) {
+        for (const auto& record : control_records) {
+          if (!write_encoded(record)) { transfer_failed = true; break; }
+        }
+      }
       if (!transfer_failed && !stopped()) {
         std::size_t completed_imu_slices = 0;
         bool imus_written = true;

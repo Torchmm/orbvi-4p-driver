@@ -1,6 +1,7 @@
 #pragma once
 
 #include "orbvi_timesync/clock_sync.hpp"
+#include "orbvi_timesync/gnss_observer.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -17,6 +18,7 @@ struct PpsAssertRecord {
 };
 
 PpsAssertRecord parse_pps_assert(std::string_view text) noexcept;
+NmeaRmcResult parse_ntpq_rmc(std::string_view clock_variables) noexcept;
 
 struct NtpqStatus {
   bool query_valid = false;

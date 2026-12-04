@@ -17,7 +17,7 @@ cl /nologo /std:c++17 /EHsc /w /I..\protocol\include /I..\host\include /I..\boar
 if errorlevel 1 exit /b 1
 test_image_group_queue.exe
 if errorlevel 1 exit /b 1
-cl /nologo /std:c++17 /EHsc /w /I..\protocol\include /I..\host\include /I..\board\include ..\board\tests\test_wire_encoder.cpp ..\board\src\wire_encoder.cpp ..\protocol\src\protocol.cpp ..\protocol\src\stream_parser.cpp /Fe:test_wire_encoder.exe
+cl /nologo /std:c++17 /EHsc /w /I..\protocol\include /I..\host\include /I..\board\include ..\board\tests\test_wire_encoder.cpp ..\board\src\wire_encoder.cpp ..\protocol\src\protocol.cpp ..\protocol\src\stream_parser.cpp ..\protocol\src\control_protocol.cpp ..\protocol\src\device_control.cpp /Fe:test_wire_encoder.exe
 if errorlevel 1 exit /b 1
 test_wire_encoder.exe
 if errorlevel 1 exit /b 1

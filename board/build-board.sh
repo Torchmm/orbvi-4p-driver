@@ -17,6 +17,10 @@ sysroot=${SYSROOT:-}
 glibc_compat_header="$board_root/toolchain/glibc235_compat.h"
 export LC_ALL=C
 
+# The BSP C headers use GNU extensions (e.g. anonymous ISP bitfield structs).
+# Treat only third-party headers as system headers; our sources stay subject
+# to -Wall -Wextra -Werror -pedantic.
+
 if ! command -v "$cxx" >/dev/null 2>&1; then
   echo "missing AArch64 C++ compiler: $cxx" >&2
   echo "install Ubuntu packages gcc-aarch64-linux-gnu and g++-aarch64-linux-gnu, or set CXX" >&2
@@ -71,9 +75,10 @@ fi
 # once VIN copying and 1 kHz IIO were active on the X5.
 "$cxx" -std=c++17 -O3 -Wall -Wextra -Werror -pedantic -pthread \
   -include "$glibc_compat_header" \
-  -I"$board_root/include" -I"$orbvi_root/protocol/include" -I"$sdk/include" \
+  -I"$board_root/include" -I"$orbvi_root/protocol/include" -isystem "$sdk/include" \
   "$board_root/src/main.cpp" \
   "$board_root/src/x5_camera_group.cpp" \
+  "$board_root/src/nv12_transform.cpp" \
   "$board_root/src/iio_source.cpp" \
   "$board_root/src/gpio_trigger.cpp" \
   "$board_root/src/generation_store.cpp" \
@@ -82,6 +87,8 @@ fi
   "$board_root/src/raw8_uvc_publisher.cpp" \
   "$board_root/src/time_metadata_mapper.cpp" \
   "$board_root/src/time_metadata_service.cpp" \
+  "$board_root/src/device_time_status.cpp" \
+  "$board_root/src/device_parameter_store.cpp" \
   "$board_root/src/parallel_image_processor.cpp" \
   "$board_root/src/async_publisher.cpp" \
   "$board_root/src/wire_encoder.cpp" \
@@ -93,6 +100,8 @@ fi
   "$orbvi_root/protocol/src/ntpd_observer.cpp" \
   "$orbvi_root/protocol/src/gnss_observer.cpp" \
   "$orbvi_root/protocol/src/protocol.cpp" \
+  "$orbvi_root/protocol/src/control_protocol.cpp" \
+  "$orbvi_root/protocol/src/device_control.cpp" \
   "$@" -Wl,-rpath,/usr/hobot/lib:/usr/hobot/lib/sensor \
   -Wl,--disable-new-dtags -no-pie \
   -lcam -lvpf -lhbmem -lalog -lpthread \
@@ -106,10 +115,11 @@ echo "Built AArch64 producer: $build/orbvi-usb-producer"
 
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
   -include "$glibc_compat_header" \
-  -I"$board_root/include" -I"$orbvi_root/protocol/include" -I"$sdk/include" \
+  -I"$board_root/include" -I"$orbvi_root/protocol/include" -isystem "$sdk/include" \
   "$board_root/src/sif_vsync_diag_main.cpp" \
   "$board_root/src/sif_timestamp_mmio.cpp" \
   "$board_root/src/x5_camera_group.cpp" \
+  "$board_root/src/nv12_transform.cpp" \
   "$board_root/src/gpio_trigger.cpp" \
   "$@" -Wl,-rpath,/usr/hobot/lib:/usr/hobot/lib/sensor \
   -Wl,--disable-new-dtags -no-pie \
@@ -121,11 +131,22 @@ if command -v readelf >/dev/null 2>&1; then
     grep -Eq 'Machine:[[:space:]]+AArch64'
 fi
 echo "Built AArch64 SIF VSYNC diagnostic: $build/orbvi-sif-vsync-diag"
-"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic \
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
   -include "$glibc_compat_header" \
   -I"$board_root/include" -I"$orbvi_root/protocol/include" \
   "$board_root/src/service_main.cpp" \
+  "$board_root/src/device_control_manager.cpp" \
+  "$board_root/src/device_parameter_store.cpp" \
+  "$board_root/src/device_time_status.cpp" \
+  "$board_root/src/time_metadata_mapper.cpp" \
+  "$board_root/src/time_metadata_service.cpp" \
+  "$orbvi_root/protocol/src/clock_sync.cpp" \
+  "$orbvi_root/protocol/src/session_identity.cpp" \
+  "$orbvi_root/protocol/src/board_clock_sync.cpp" \
+  "$orbvi_root/protocol/src/ntpd_observer.cpp" \
+  "$orbvi_root/protocol/src/gnss_observer.cpp" \
   "$orbvi_root/protocol/src/control_protocol.cpp" \
+  "$orbvi_root/protocol/src/device_control.cpp" \
   "$orbvi_root/protocol/src/protocol.cpp" \
   "$@" -no-pie -static-libstdc++ -static-libgcc \
   -o "$build/orbvi-usb-service"

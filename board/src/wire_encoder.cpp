@@ -408,7 +408,9 @@ std::vector<std::uint8_t> WireEncoder::image_at_sequence(
   orbvi::usb::store_le32(descriptor_data + 52, 0);
   orbvi::usb::store_le32(descriptor_data + 56,
                          static_cast<std::uint32_t>(frame.color_filter));
-  orbvi::usb::store_le32(descriptor_data + 60, 0);  // native orientation
+  if (static_cast<std::uint32_t>(frame.orientation) > 3)
+    throw std::invalid_argument("unsupported stored image orientation");
+  orbvi::usb::store_le32(descriptor_data + 60, static_cast<std::uint32_t>(frame.orientation));
   if (metadata_.image_payload_version == 2) {
     auto t = time_sync_override ? *time_sync_override : frame.time_sync;
     if (t.raw_timestamp_ns == 0) t.raw_timestamp_ns = frame.sensor_timestamp_ns;
@@ -569,6 +571,17 @@ void WireEncoder::imu(const ImuSample& sample,
   record(kMessageImu, 0, next_sequence_, timestamp, payload.data(),
          payload_size, output);
   ++next_sequence_;
+}
+
+std::vector<std::uint8_t> WireEncoder::command(const std::vector<std::uint8_t>& payload,
+                                               std::uint64_t timestamp) {
+  if (!initial_emitted_) throw std::logic_error("command precedes X5US session");
+  if (payload.empty() || payload.size() > 556 ||
+      next_sequence_ == std::numeric_limits<std::uint64_t>::max())
+    throw std::invalid_argument("invalid command payload or exhausted sequence");
+  auto bytes = record(0x80, 0, next_sequence_, timestamp, payload.data(), payload.size());
+  ++next_sequence_;
+  return bytes;
 }
 
 std::vector<std::uint8_t> WireEncoder::record(

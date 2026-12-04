@@ -1,4 +1,5 @@
 #include "orbvi_usb/control_protocol.hpp"
+#include "orbvi_usb/device_control.hpp"
 
 #include "orbvi_usb/protocol.hpp"
 
@@ -24,6 +25,10 @@ bool valid_opcode(ControlOpcode opcode) noexcept {
     case ControlOpcode::stop:
     case ControlOpcode::keepalive:
     case ControlOpcode::status:
+    case ControlOpcode::get_parameters:
+    case ControlOpcode::set_parameter:
+    case ControlOpcode::save_parameters:
+    case ControlOpcode::get_time_status:
       return true;
   }
   return false;
@@ -31,7 +36,7 @@ bool valid_opcode(ControlOpcode opcode) noexcept {
 
 bool valid_status(ControlStatus status) noexcept {
   return static_cast<std::uint32_t>(status) <=
-         static_cast<std::uint32_t>(ControlStatus::internal_error);
+         static_cast<std::uint32_t>(ControlStatus::storage_error);
 }
 
 bool valid_state(ControlState state) noexcept {
@@ -128,6 +133,10 @@ bool decode_control_response_payload(const std::uint8_t* data,
                                      ControlResponse& output,
                                      std::string& error) noexcept {
   output = ControlResponse{};
+  if (data && size >= 4 && load_le32(data) == 2) {
+    std::vector<std::uint8_t> body;
+    return decode_device_reply(data, size, output, body, error);
+  }
   if (!data || size != kControlResponsePayloadSize || load_le32(data) != 1) {
     error = "invalid USB control response size or version";
     return false;
@@ -140,7 +149,8 @@ bool decode_control_response_payload(const std::uint8_t* data,
   const auto opcode = static_cast<ControlOpcode>(load_le32(data + 4));
   const auto status = static_cast<ControlStatus>(load_le32(data + 16));
   const auto state = static_cast<ControlState>(load_le32(data + 20));
-  if (!valid_opcode(opcode) || !valid_status(status) || !valid_state(state)) {
+  if (load_le32(data + 4) != static_cast<std::uint32_t>(opcode) ||
+      !valid_opcode(opcode) || !valid_status(status) || !valid_state(state)) {
     error = "invalid USB control response enum";
     return false;
   }
@@ -224,6 +234,10 @@ const char* to_string(ControlOpcode opcode) noexcept {
     case ControlOpcode::stop: return "stop";
     case ControlOpcode::keepalive: return "keepalive";
     case ControlOpcode::status: return "status";
+    case ControlOpcode::get_parameters: return "get-parameters";
+    case ControlOpcode::set_parameter: return "set-parameter";
+    case ControlOpcode::save_parameters: return "save-parameters";
+    case ControlOpcode::get_time_status: return "get-time-status";
   }
   return "unknown";
 }
@@ -235,6 +249,10 @@ const char* to_string(ControlStatus status) noexcept {
     case ControlStatus::invalid_request: return "invalid-request";
     case ControlStatus::busy: return "busy";
     case ControlStatus::internal_error: return "internal-error";
+    case ControlStatus::unsupported: return "unsupported";
+    case ControlStatus::out_of_range: return "out-of-range";
+    case ControlStatus::revision_conflict: return "revision-conflict";
+    case ControlStatus::storage_error: return "storage-error";
   }
   return "unknown";
 }

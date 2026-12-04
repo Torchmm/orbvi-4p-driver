@@ -56,6 +56,8 @@ class WireEncoder {
   // Encode into caller-owned storage. Repeated calls reuse output.capacity()
   // while preserving the exact bytes and sequence semantics of imu(sample).
   void imu(const ImuSample& sample, std::vector<std::uint8_t>& output);
+  std::vector<std::uint8_t> command(const std::vector<std::uint8_t>& payload,
+                                    std::uint64_t monotonic_timestamp_ns);
 
  private:
   std::vector<std::uint8_t> session(bool initial);

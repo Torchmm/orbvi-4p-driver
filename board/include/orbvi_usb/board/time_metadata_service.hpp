@@ -1,11 +1,14 @@
 #pragma once
 
 #include "orbvi_usb/board/time_metadata_mapper.hpp"
+#include "orbvi_usb/board/device_time_status.hpp"
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -33,6 +36,10 @@ class BoardTimeMetadataService {
 
   void start();
   void stop() noexcept;
+  // Single-threaded resident loop alternative to start(); never call both.
+  // Each ntpq query has a 500 ms bound.
+  void poll_status() noexcept;
+  [[nodiscard]] TimeStatus status() const noexcept;
 
   [[nodiscard]] TimeSyncMetadata camera(std::uint64_t raw_timestamp_ns,
                                         bool common_trigger_valid) const noexcept;
@@ -51,6 +58,12 @@ class BoardTimeMetadataService {
   std::unique_ptr<BoardTimeMetadataMapper> mapper_;
   std::atomic<bool> stopping_{false};
   std::thread worker_;
+  DeviceTimeStatusTracker status_tracker_;
+  mutable std::mutex status_mutex_;
+  TimeStatus status_;
+  std::string latest_ntpq_;
+  orbvi::timesync::NtpqStatus latest_ntp_status_;
+  std::chrono::steady_clock::time_point next_ntpq_{};
 };
 
 }  // namespace orbvi::usb::board

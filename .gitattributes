@@ -1,5 +1,10 @@
 * text=auto eol=lf
 
+# These files run under Linux Bash/sh, including scripts pushed over ADB.
+*.sh text eol=lf
+/board/service/orbvi-* text eol=lf
+/board/time_sync/orbvi-* text eol=lf
+
 *.so binary
 *.so.* binary
 *.a binary

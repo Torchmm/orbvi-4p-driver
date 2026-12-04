@@ -56,7 +56,7 @@ mkdir -p "$build"
 sdk=${HBN_ROOT:-"$orbvi_root/board/vendor/x5"}
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
   -ffunction-sections -fdata-sections \
-  -I"$root/include" -I"$orbvi_root/protocol/include" -I"$sdk/include" \
+  -I"$root/include" -I"$orbvi_root/protocol/include" -isystem "$sdk/include" \
   "$root/tests/test_main_options.cpp" \
   -Wl,--gc-sections -o "$build/test_main_options"
 "$build/test_main_options"
@@ -69,6 +69,9 @@ sdk=${HBN_ROOT:-"$orbvi_root/board/vendor/x5"}
   -I"$root/include" -I"$orbvi_root/protocol/include" \
   "$root/src/wire_encoder.cpp" \
   "$orbvi_root/protocol/src/protocol.cpp" \
+  "$orbvi_root/protocol/src/stream_parser.cpp" \
+  "$orbvi_root/protocol/src/control_protocol.cpp" \
+  "$orbvi_root/protocol/src/device_control.cpp" \
   "$root/tests/test_wire_encoder.cpp" \
   -o "$build/test_wire_encoder"
 "$build/test_wire_encoder"
@@ -92,9 +95,25 @@ sdk=${HBN_ROOT:-"$orbvi_root/board/vendor/x5"}
   "$orbvi_root/protocol/src/raw10.cpp" \
   "$orbvi_root/protocol/src/protocol.cpp" \
   "$orbvi_root/protocol/src/stream_parser.cpp" \
+  "$orbvi_root/protocol/src/control_protocol.cpp" \
+  "$orbvi_root/protocol/src/device_control.cpp" \
   "$root/tests/test_async_publisher.cpp" \
   -o "$build/test_async_publisher"
 "$build/test_async_publisher"
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
+  -I"$root/include" -I"$orbvi_root/protocol/include" \
+  "$root/src/async_publisher.cpp" \
+  "$root/src/parallel_image_processor.cpp" \
+  "$root/src/raw10_codec.cpp" \
+  "$root/src/wire_encoder.cpp" \
+  "$orbvi_root/protocol/src/raw10.cpp" \
+  "$orbvi_root/protocol/src/protocol.cpp" \
+  "$orbvi_root/protocol/src/stream_parser.cpp" \
+  "$orbvi_root/protocol/src/control_protocol.cpp" \
+  "$orbvi_root/protocol/src/device_control.cpp" \
+  "$root/tests/test_service_reply_startup.cpp" \
+  -o "$build/test_service_reply_startup"
+"$build/test_service_reply_startup"
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
   -I"$root/include" -I"$orbvi_root/protocol/include" \
   "$root/src/async_publisher.cpp" \
@@ -107,8 +126,9 @@ sdk=${HBN_ROOT:-"$orbvi_root/board/vendor/x5"}
   -o "$build/test_unix_byte_stream"
 "$build/test_unix_byte_stream"
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -pthread \
-  -I"$root/include" -I"$orbvi_root/protocol/include" -I"$sdk/include" \
+  -I"$root/include" -I"$orbvi_root/protocol/include" -isystem "$sdk/include" \
   "$root/src/x5_camera_group.cpp" \
+  "$root/src/nv12_transform.cpp" \
   "$root/tests/test_x5_camera_group_stub.cpp" \
   -o "$build/test_x5_camera_group_stub"
 "$build/test_x5_camera_group_stub"

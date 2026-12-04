@@ -31,6 +31,7 @@ enum class RawColorFilter : std::uint32_t {
 };
 
 struct OwnedRawFrame {
+  enum class Orientation : std::uint32_t { native = 0, rotate_90_cw = 1, rotate_180 = 2, rotate_270_cw = 3 };
   std::uint32_t camera_id = 0;
   std::uint32_t frame_id = 0;
   std::uint32_t width = 0;
@@ -38,6 +39,8 @@ struct OwnedRawFrame {
   std::uint32_t stride = 0;
   RawPixelFormat pixel_format = RawPixelFormat::unknown;
   RawColorFilter color_filter = RawColorFilter::unknown;
+  // Already applied to the stored pixels; receivers must not apply it again.
+  Orientation orientation = Orientation::native;
   // Original SDK/VIN timestamps.  Neither value is rewritten as host or ROS
   // time.  sensor_timestamp_ns is placed in the common X5US header and
   // system_timestamp_ns is retained in the image descriptor.

@@ -217,20 +217,25 @@ bool FreshPpsEvidence::observe(const PpsAssertRecord& pps,
   return advancing_ && monotonic_ns - advanced_at_ns_ <= maximum_age_ns_;
 }
 
-bool FreshNmeaEvidence::observe(std::string_view variables,
-                                std::int64_t monotonic_ns,
-                                std::int64_t realtime_ns) noexcept {
-  PpsAssertRecord record;
+NmeaRmcResult parse_ntpq_rmc(std::string_view variables) noexcept {
   const auto begin = variables.find('$');
   if (begin != std::string_view::npos) {
     const auto star = variables.find('*', begin);
     if (star != std::string_view::npos && star + 2 < variables.size()) {
-      const auto rmc = parse_nmea_rmc(variables.substr(begin, star + 3 - begin));
-      record.valid = rmc.syntax_valid && rmc.fix_valid && rmc.utc_seconds > 0;
-      record.sequence = static_cast<std::uint64_t>(rmc.utc_seconds);
-      record.realtime_ns = rmc.utc_seconds * 1000000000LL + rmc.fractional_nanoseconds;
+      return parse_nmea_rmc(variables.substr(begin, star + 3 - begin));
     }
   }
+  return {};
+}
+
+bool FreshNmeaEvidence::observe(std::string_view variables,
+                                std::int64_t monotonic_ns,
+                                std::int64_t realtime_ns) noexcept {
+  const auto rmc = parse_ntpq_rmc(variables);
+  PpsAssertRecord record;
+  record.valid = rmc.syntax_valid && rmc.fix_valid && rmc.utc_seconds > 0;
+  record.sequence = static_cast<std::uint64_t>(rmc.utc_seconds);
+  record.realtime_ns = rmc.utc_seconds * 1000000000LL + rmc.fractional_nanoseconds;
   return freshness_.observe(record, monotonic_ns, realtime_ns);
 }
 

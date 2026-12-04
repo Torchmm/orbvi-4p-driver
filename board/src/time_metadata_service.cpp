@@ -193,13 +193,42 @@ TimeSyncMetadata BoardTimeMetadataService::imu(
   return mapper_->imu(monotonic_timestamp_ns, fsync_valid);
 }
 
+void BoardTimeMetadataService::poll_status() noexcept {
+  try {
+    const bool enabled = options_.authority != BoardTimeAuthority::disabled;
+    const auto now = std::chrono::steady_clock::now();
+    if (enabled && now >= next_ntpq_) {
+      try {
+        latest_ntpq_ = ntpq_output(stopping_);
+        latest_ntp_status_ = orbvi::timesync::parse_ntpq_status(
+            latest_ntpq_, latest_ntpq_, options_.ntpd_refid);
+      } catch (...) { latest_ntpq_.clear(); latest_ntp_status_ = {}; }
+      next_ntpq_ = now + std::chrono::seconds(1);
+    }
+    const auto observed = status_tracker_.observe(enabled, read_pps(options_.pps_assert_path),
+        latest_ntpq_, latest_ntp_status_, clock_ns(CLOCK_MONOTONIC), clock_ns(CLOCK_REALTIME),
+        options_.authority == BoardTimeAuthority::simulated_mcu);
+    std::lock_guard<std::mutex> lock(status_mutex_);
+    status_ = observed;
+  } catch (...) {
+    std::lock_guard<std::mutex> lock(status_mutex_);
+    status_.flags = 0;
+  }
+}
+
+TimeStatus BoardTimeMetadataService::status() const noexcept {
+  std::lock_guard<std::mutex> lock(status_mutex_);
+  auto result = status_;
+  try {
+    const auto now = static_cast<std::uint64_t>(clock_ns(CLOCK_MONOTONIC));
+    if (now < result.sampled_monotonic_ns || now - result.sampled_monotonic_ns > 2500000000ULL)
+      result.flags &= kTimeStatusEnabled | kTimeStatusPpsSeen | kTimeStatusSimulated;
+  } catch (...) { result.flags = 0; }
+  return result;
+}
+
 void BoardTimeMetadataService::run() noexcept {
   std::uint64_t sequence = 0;
-  orbvi::timesync::FreshPpsEvidence pps_freshness;
-  orbvi::timesync::FreshNmeaEvidence nmea_freshness;
-  std::string latest_query;
-  bool peer_locked = false;
-  auto next_ntpq = std::chrono::steady_clock::time_point::min();
   while (!stopping_.load()) {
     try {
       const auto raw_mono = cross_read(CLOCK_MONOTONIC_RAW, CLOCK_MONOTONIC);
@@ -219,22 +248,10 @@ void BoardTimeMetadataService::run() noexcept {
       (void)mapper_->observe_clock(observation, error);
       mapper_->tick(observation.receive_monotonic_ns);
 
-      const auto now = std::chrono::steady_clock::now();
-      if (now >= next_ntpq) {
-        try {
-          latest_query = ntpq_output(stopping_);
-          peer_locked = orbvi::timesync::parse_ntpq_status(
-              latest_query, latest_query, options_.ntpd_refid).locked;
-        } catch (...) {
-          latest_query.clear(); peer_locked = false;
-        }
-        next_ntpq = now + std::chrono::seconds(1);
-      }
-      const auto checked_mono = clock_ns(CLOCK_MONOTONIC);
-      const auto checked_real = clock_ns(CLOCK_REALTIME);
-      const bool pps_live = pps_freshness.observe(read_pps(options_.pps_assert_path), checked_mono, checked_real);
-      const bool nmea_live = nmea_freshness.observe(latest_query, checked_mono, checked_real);
-      mapper_->update_ntpd_lock(peer_locked && pps_live && nmea_live, checked_mono);
+      poll_status();
+      constexpr auto live_evidence = kTimeStatusPpsFresh | kTimeStatusRmcFresh | kTimeStatusNtpLocked;
+      mapper_->update_ntpd_lock((status().flags & live_evidence) == live_evidence,
+                                clock_ns(CLOCK_MONOTONIC));
     } catch (...) {
       try {
         mapper_->update_ntpd_lock(false, clock_ns(CLOCK_MONOTONIC));

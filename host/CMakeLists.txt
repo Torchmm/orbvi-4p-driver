@@ -49,11 +49,12 @@ target_compile_options(orbvi_usb_receiver_summary PRIVATE
 if(ORBVI_HOST_BUILD_BOARD_TESTS)
 add_library(orbvi_board_time_metadata
   ${ORBVI_REPO_ROOT}/board/src/time_metadata_mapper.cpp
-  ${ORBVI_REPO_ROOT}/board/src/time_metadata_service.cpp)
+  ${ORBVI_REPO_ROOT}/board/src/time_metadata_service.cpp
+  ${ORBVI_REPO_ROOT}/board/src/device_time_status.cpp)
 target_include_directories(orbvi_board_time_metadata PUBLIC
   ${ORBVI_HOST_DIR}/include ${ORBVI_REPO_ROOT}/board/include)
 target_link_libraries(orbvi_board_time_metadata PUBLIC
-  orbvi_board_clock_sync orbvi_ntpd_observer Threads::Threads)
+  orbvi_board_clock_sync orbvi_ntpd_observer orbvi_usb_protocol Threads::Threads)
 target_compile_options(orbvi_board_time_metadata PRIVATE
   -Wall -Wextra -Wpedantic)
 
@@ -97,8 +98,10 @@ target_compile_options(orbvi_pps_camera_capture PRIVATE
 # child processes.  Production deployment uses board/build-board.sh's AArch64
 # orbvi-usb-service binary.
 if(ORBVI_HOST_BUILD_BOARD_TESTS)
-add_executable(orbvi_usb_service_host ${ORBVI_REPO_ROOT}/board/src/service_main.cpp)
-target_link_libraries(orbvi_usb_service_host PRIVATE orbvi_usb_protocol)
+add_executable(orbvi_usb_service_host ${ORBVI_REPO_ROOT}/board/src/service_main.cpp
+  ${ORBVI_REPO_ROOT}/board/src/device_control_manager.cpp
+  ${ORBVI_REPO_ROOT}/board/src/device_parameter_store.cpp)
+target_link_libraries(orbvi_usb_service_host PRIVATE orbvi_usb_protocol orbvi_board_time_metadata)
 target_compile_options(orbvi_usb_service_host PRIVATE
   -Wall -Wextra -Wpedantic)
 
@@ -494,6 +497,19 @@ if(ORBVI_HOST_BUILD_BOARD_TESTS)
     -Wall -Wextra -Wpedantic)
   add_test(NAME async_publisher COMMAND test_async_publisher)
   set_tests_properties(async_publisher PROPERTIES TIMEOUT 20)
+
+  add_executable(test_service_reply_startup
+    ${ORBVI_REPO_ROOT}/board/tests/test_service_reply_startup.cpp
+    ${ORBVI_REPO_ROOT}/board/src/async_publisher.cpp
+    ${ORBVI_REPO_ROOT}/board/src/parallel_image_processor.cpp
+    ${ORBVI_REPO_ROOT}/board/src/raw10_codec.cpp
+    ${ORBVI_REPO_ROOT}/board/src/wire_encoder.cpp
+  )
+  target_include_directories(test_service_reply_startup PRIVATE ${ORBVI_REPO_ROOT}/board/include)
+  target_link_libraries(test_service_reply_startup PRIVATE orbvi_usb_raw10 Threads::Threads)
+  target_compile_options(test_service_reply_startup PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME service_reply_startup COMMAND test_service_reply_startup)
+  set_tests_properties(service_reply_startup PROPERTIES TIMEOUT 10)
 
   add_executable(test_unix_byte_stream
     ${ORBVI_REPO_ROOT}/board/tests/test_unix_byte_stream.cpp

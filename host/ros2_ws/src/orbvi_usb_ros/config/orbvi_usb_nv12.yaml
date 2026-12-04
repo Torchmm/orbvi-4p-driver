@@ -54,9 +54,9 @@ orbvi_usb_ros:
         - /orbvi/cam3/image_raw
       # Additional host-side clockwise rotation. The X5US descriptor orientation
       # describes pixels already stored on the wire and is never applied twice.
-      # Hardware ISP emits native 1088x1280 NV12. Rotate Y and UV cells
-      # clockwise to 1280x1088 for the ROS image coordinates.
-      rotation_degrees: [90, 90, 90, 90]
+      # The board rotates NV12 and applies the selected resolution before USB.
+      # Publish its exact width/height; no additional host-side rotation.
+      rotation_degrees: [0, 0, 0, 0]
 
     imu:
       topic: /orbvi/imu0

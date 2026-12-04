@@ -1,38 +1,92 @@
-# 机载电脑接收工程
+# 机载电脑部署入口
 
-本目录负责USB接收工具、ROS2节点和测试，依赖同仓库 `../protocol/` 公共库。主机独立构建不编译板端源码，也不需要X5 BSP。
+当前源码已具备 USB→ROS2 部署入口，需在机载电脑上重新编译。共用协议/参数测试和 Windows USB2 实机已通过；**机载 Linux/ROS2 完整构建及话题发布尚未实机验收**。不能把 Windows 验收结果当成 ROS2 已验证，也不能直接复制 Windows EXE 到 Jetson 运行。
 
-## 当前ROS2入口
+机载端只需完整仓库的 `host/` 和 `protocol/`，不需要 X5 BSP，也不编译板端程序。首次建议直接同步本次更新的完整源码，不带其他机器的 build/install/log；只执行 `git pull` 不会取得尚未推送的本地改动。
 
-准备ROS2 Jazzy、OpenCV和libusb后，在仓库根目录执行：
+## 编译
+
+命令在机载电脑的 Ubuntu Bash 终端执行。按实际系统安装对应 ROS2：[Ubuntu 22.04 / Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)、[Ubuntu 24.04 / Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html)。以下两种组合均需在目标机完成编译测试。
 
 ```bash
-source /opt/ros/jazzy/setup.bash
-./host/build_ros.sh --test
-source host/ros2_ws/install/setup.bash
+cd "$HOME/orbvi-4p-driver"
+repo_dir="$PWD"
+cat /etc/os-release
+ls /opt/ros
+```
+
+下面以已安装 Humble 为例；使用 Jazzy 时将 `ros_distro=humble` 改为 `ros_distro=jazzy`。不要同时 source 两个版本。
+
+```bash
+ros_distro=humble
+export ROS_SETUP="/opt/ros/$ros_distro/setup.bash"
+test -r "$ROS_SETUP"
+source "$ROS_SETUP"
+sudo apt update
+sudo apt install -y build-essential cmake pkg-config libusb-1.0-0-dev libopencv-dev acl usbutils python3-colcon-common-extensions python3-rosdep "ros-$ros_distro-ament-cmake-gtest" "ros-$ros_distro-rosidl-default-generators"
+if [ ! -f /etc/ros/rosdep/sources.list.d/20-default.list ]; then
+  sudo rosdep init
+fi
+rosdep update
+rosdep install --from-paths host/ros2_ws/src --ignore-src -r -y --rosdistro "$ros_distro"
+bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release
+source "$repo_dir/host/ros2_ws/install/setup.bash"
+```
+
+`ROS_SETUP` 必须导出给构建脚本；没有指定时脚本默认 Jazzy。构建、测试都成功后再运行。消息结构已更新，旧消息包和下游订阅程序也要重新编译。
+
+## USB3 运行
+
+板端应已按 [板端部署](../docs/OPERATIONS.md)开机启动常驻服务。先退出 Windows 上位机和其他接收程序，再将 X5 接到机载电脑：
+
+```bash
+lsusb
+lsusb -t
+bash ./scripts/usb_device_acl.sh grant 3652:1056
 ros2 launch orbvi_image_proc orbvi_nv12.launch.py
 ```
 
-NV12默认只发布四目 `/orbvi/image_group`（best_effort）、`/orbvi/imu0`（reliable）和 `/orbvi/diagnostics`。不提供CameraInfo、相机内外参；默认没有独立图像话题。相机默认10Hz触发在板端控制，主机启动不会自动切换板端模式。
+按实际 VID:PID 授权，常见为 `3652:1056` 或 `3652:1055`。默认要求 USB3，`lsusb -t` 应为 `5000M` 或更高；`480M` 是 USB2，使用下一节。临时 ACL 在重插后需重新授予；持久权限和 systemd 见 [详细部署手册](../docs/QUICKSTART_ZH.md)。
 
-图像组使用见 [NV12说明](../docs/nv12-transport.md)。Ubuntu/ROS 安装、编译测试、USB 权限、固定目录部署和 systemd 自启动见 [机载电脑编译与部署详解](../docs/QUICKSTART_ZH.md)。
+ROS2 接收器会发送 START、KEEPALIVE，Ctrl+C 正常退出时发送 STOP。启动前无需用 ADB 手动启动 Producer。
 
-## 主机CLI工具
+## USB2 低带宽联调
+
+在 Windows 上位机中先停止采集，再设置 **640×544、5 Hz → 暂存 → SAVE · 板端保存**，然后关闭上位机。将 USB 接到机载电脑后，ROS2 会沿用板端保存值；**主机 YAML 不会设置板端分辨率或帧率**。
+
+在已加载本次 ROS2 构建环境的终端中，首次创建独立 USB2 配置：
 
 ```bash
-./host/build.sh
-# 或指定独立构建目录
-cmake -S host -B .build-host -DCMAKE_BUILD_TYPE=Release
-cmake --build .build-host --parallel 2
-ctest --test-dir .build-host --output-on-failure
+mkdir -p "$HOME/.config/orbvi"
+usb2_config="$HOME/.config/orbvi/orbvi_usb_nv12-usb2.yaml"
+if [ ! -e "$usb2_config" ]; then
+  cp "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_nv12.yaml" "$usb2_config"
+fi
+sed -i 's/require_superspeed: true/require_superspeed: false/' "$usb2_config"
+bash ./scripts/usb_device_acl.sh grant 3652:1056
+ros2 launch orbvi_image_proc orbvi_nv12.launch.py config:="$usb2_config"
 ```
 
-工具包含USB接收、原始流记录/分析、RAW10校验和纯Bulk测试。CLI接收器与ROS2节点不能同时占用同一个USB数据接口。RAW8 V4L2和旧时间重新发布工具仍保留为兼容功能。
+保留图像 best_effort、IMU reliable、`rotation_degrees: [0, 0, 0, 0]` 和 `time.selection_policy: device_or_board`。只放开 USB 速率检查不会自动降低数据量，满尺寸默认值不适合 USB2。
 
-`host/build.sh`和`host/build_ros.sh`互不要求预先构建另一端，公共头文件由共享目标传递。根CMake可启用板端编码器和BSP模拟的跨端测试；这不构成主机运行时对板端BSP的依赖。
+## 部署后检查
 
-## 输出与升级
+另开终端，source 同一 ROS 基础环境和本次 `host/ros2_ws/install/setup.bash`：
 
-ROS2独立入口使用 `host/ros2_ws/install`，联合入口使用 `.build-all/ros/install`。只source当前构建对应的前缀。消息结构和时间状态升级后，应重新编译消息包、接收端和下游订阅程序，避免混用旧缓存或旧安装。
+```bash
+ros2 topic info /orbvi/image_group --verbose
+ros2 topic info /orbvi/imu0 --verbose
+ros2 topic hz /orbvi/image_group
+ros2 topic hz /orbvi/imu0
+ros2 topic echo /orbvi/diagnostics
+```
 
-目录、脚本和包职责见 [工程结构](../docs/PROJECT_LAYOUT.md)。
+低带宽档应约 5 组/秒，IMU 约 1000 条/秒；话题命令的速率还受订阅器和 DDS 影响，应同时查看诊断及板端日志。默认业务话题仅为 `/orbvi/image_group`、`/orbvi/imu0`、`/orbvi/diagnostics`；无 CameraInfo、内外参或独立图像话题。图像组含完整四路 NV12，可读取 Y 或转换 RGB/BGR。
+
+## 其他入口
+
+- [详细安装与固定目录/systemd 部署](../docs/QUICKSTART_ZH.md)：以 Ubuntu 24.04 / Jazzy 举例。
+- [图像、话题与时间说明](../docs/nv12-transport.md)。
+- 独立 CLI：`bash ./host/build.sh`；无需先构建 CLI 才能构建 ROS2。CLI 与 ROS2 接收器不能同时占用数据接口。
+
+`host/build_ros.sh` 输出为 `host/ros2_ws/install`；联合构建另用 `.build-all/ros/install`，只加载实际构建的那一套。

@@ -4,6 +4,8 @@
 #include "hb_mem_mgr.h"
 #include "hbn_api.h"
 #include "isp_cfg.h"
+#include "hbn_isp_api.h"
+#include "vse_cfg.h"
 
 #include <algorithm>
 #include <cassert>
@@ -51,13 +53,77 @@ struct StubState {
   std::array<std::uint32_t, 4> timestamp_enabled{};
   std::array<std::uint32_t, 4> timestamp_modes{};
   std::vector<std::uint8_t> pixels;
+  bool fail_exposure_set = false;
+  int exposure_sets = 0;
+  std::array<hbn_isp_exposure_attr_t, 4> exposure_attributes{};
+  struct Scaler {
+    unsigned width = 0, height = 0;
+    bool started = false;
+    std::vector<std::uint8_t> rotated_y, rotated_uv, y, uv;
+  };
+  std::array<Scaler, 4> scalers{};
+  unsigned vse_opens = 0, vse_closes = 0, graph_allocations = 0, graph_frees = 0;
+  bool fail_vse = false, short_vse_uv = false;
+  // Flow starts are staggered by three 10 Hz trigger periods. A full/held
+  // output on one ISP context prevents the shared scheduler advancing another.
+  bool starving_isp = false;
+  std::array<unsigned, 4> produced{};
+  std::array<bool, 4> isp_leased{};
+  unsigned scheduler_stalls = 0;
 } stub;
 
-void run_nv12_case(bool short_uv = false, bool fail_attr = false) {
+void run_nv12_staggered_start_case() {
+  stub = StubState{};
+  stub.nv12 = true; stub.starving_isp = true;
+  const std::size_t stride = kWidth + 16;
+  stub.pixels.assign(stride * kHeight, 73);
+  stub.uv.assign(stride * kHeight / 2, 129);
+  board::X5CameraGroupOptions options;
+  options.nv12 = true;
+  options.isp_calibration_path = "/test/sc132gs_tuning.json";
+  options.maximum_skew_ns = 500;
+  options.maximum_groups = 2;
+  options.stalled_timeout_ms = 2000;
+  unsigned callbacks = 0;
+  board::X5CameraGroup camera(options);
+  const int result = camera.run([&](board::RawFrameGroup&& group) {
+    ++callbacks;
+    assert(group.max_skew_ns == 300);
+    for (unsigned port = 0; port < 4; ++port) {
+      const auto& frame = group.frames[port];
+      // Never substitute a common/fabricated capture timestamp or frame ID.
+      assert(frame.frame_id >= 109);
+      const auto tick = frame.frame_id - 100;
+      assert(frame.sensor_timestamp_ns == 1000000000ULL + tick * 100000000ULL + port * 100);
+      assert(frame.system_timestamp_ns == frame.sensor_timestamp_ns + 12345);
+      assert(frame.pixels.front() == static_cast<std::uint8_t>(40 + tick));
+      assert(frame.pixels.back() == 129);
+      // Vendor buffers are poisoned on release. A callback must receive owned
+      // pixels and no ISP leases, even while synchronization needed catch-up.
+      assert(!stub.isp_leased[port]);
+    }
+    return true;
+  });
+  assert(result == 0 && callbacks == 2);
+  const auto metrics = camera.metrics();
+  assert(metrics.accepted_groups == 2);
+  assert(metrics.maximum_observed_skew_ns == 900000300ULL);
+  assert(metrics.maximum_accepted_skew_ns == 300);
+  assert(metrics.acquired_frames == metrics.released_frames);
+  assert(metrics.owned_queue_dropped_frames == 2);
+  assert(metrics.owned_queue_dropped_per_camera[3] == 2);
+  assert(stub.scheduler_stalls == 0);
+  assert(stub.release_after_close == 0);
+  assert(stub.memory_opens == stub.memory_closes);
+}
+
+void run_nv12_case(bool short_uv = false, bool fail_attr = false,
+                   bool configure_exposure = false, bool fail_exposure = false) {
   stub = StubState{};
   stub.nv12 = true;
   stub.short_uv = short_uv;
   stub.fail_isp_attr = fail_attr;
+  stub.fail_exposure_set = fail_exposure;
   const std::size_t stride = kWidth + 16;
   stub.pixels.assign(stride * (kHeight + 8), 0xee);
   stub.uv.assign(stride * (kHeight / 2 + 4), 0xdd);
@@ -71,6 +137,11 @@ void run_nv12_case(bool short_uv = false, bool fail_attr = false) {
   options.camera_mask = 1;
   options.external_trigger = false;
   options.maximum_groups = 1;
+  if (configure_exposure) {
+    options.exposure_settings[0].exposure_mode = orbvi::usb::ExposureMode::manual;
+    options.exposure_settings[0].exposure_us = 12345;
+    options.exposure_settings[0].analog_gain_milli = 2000;
+  }
   unsigned callbacks = 0;
   {
     board::X5CameraGroup camera(options);
@@ -78,8 +149,9 @@ void run_nv12_case(bool short_uv = false, bool fail_attr = false) {
       ++callbacks;
       const auto& frame = group.frames[0];
       assert(static_cast<unsigned>(frame.pixel_format) == 5);
-      assert(frame.width == kWidth && frame.height == kHeight);
-      assert(frame.stride == kWidth);
+      assert(frame.width == kHeight && frame.height == kWidth);
+      assert(frame.stride == kHeight);
+      assert(static_cast<unsigned>(frame.orientation) == 1);
       const auto y_bytes = static_cast<std::size_t>(kWidth) * kHeight;
       assert(frame.pixels.size() == y_bytes * 3 / 2);
       assert(std::all_of(frame.pixels.begin(), frame.pixels.begin() + y_bytes,
@@ -89,24 +161,33 @@ void run_nv12_case(bool short_uv = false, bool fail_attr = false) {
       assert(frame.frame_id == 17 && frame.sensor_timestamp_ns == 1000000);
       return true;
     });
-    assert(result == ((short_uv || fail_attr) ? 1 : 0));
+    assert(result == ((short_uv || fail_attr || fail_exposure) ? 1 : 0));
   }
-  assert(callbacks == ((short_uv || fail_attr) ? 0U : 1U));
+  assert(callbacks == ((short_uv || fail_attr || fail_exposure) ? 0U : 1U));
+  assert(stub.exposure_sets == (configure_exposure ? 1 : 0));
+  if (configure_exposure && !fail_exposure) {
+    assert(stub.exposure_attributes[0].mode == HBN_ISP_MODE_MANUAL);
+    assert(stub.exposure_attributes[0].manual_attr.again == 2.0F);
+    assert(stub.exposure_attributes[0].manual_attr.ispgain == 1.0F);
+  }
   assert(stub.isp_opens == 1 && stub.isp_closes == 1);
   assert(stub.isp_bind_calls == (fail_attr ? 0 : 1));
   assert(stub.release_after_close == 0);
   assert(stub.memory_opens == 1 && stub.memory_closes == 1);
 }
 
-void run_nv12_group_case(bool fail_second_context = false) {
+void run_nv12_group_case(bool fail_second_context = false, unsigned profile = 0,
+                          bool fail_vse = false, bool short_vse_uv = false) {
   stub = StubState{};
   stub.nv12 = true;
   stub.fail_isp_context = fail_second_context ? 2 : 0;
+  stub.fail_vse = fail_vse; stub.short_vse_uv = short_vse_uv;
   const std::size_t stride = kWidth + 16;
   stub.pixels.assign(stride * kHeight, 73);
   stub.uv.assign(stride * kHeight / 2, 129);
   board::X5CameraGroupOptions options;
   options.nv12 = true;
+  options.resolution_profile = profile;
   options.isp_calibration_path = "/test/sc132gs_tuning.json";
   options.maximum_skew_ns = 500;
   options.maximum_groups = 1;
@@ -120,15 +201,28 @@ void run_nv12_group_case(bool fail_second_context = false) {
         assert(group.frames[camera].camera_id == camera);
         assert(group.frames[camera].sensor_timestamp_ns == 1000000 + 100 * camera);
         assert(static_cast<unsigned>(group.frames[camera].pixel_format) == 5);
+        const auto resolution = orbvi::usb::kImageResolutions[profile];
+        const auto& frame = group.frames[camera];
+        assert(frame.width == resolution.width && frame.height == resolution.height);
+        assert(frame.stride == resolution.width && frame.frame_id == 17);
+        assert(static_cast<unsigned>(frame.orientation) == 1);
+        const auto y_bytes = static_cast<std::size_t>(resolution.width) * resolution.height;
+        assert(frame.pixels.size() == y_bytes * 3 / 2);
+        assert(std::all_of(frame.pixels.begin(), frame.pixels.begin() + y_bytes, [](auto v) { return v == 73; }));
+        assert(std::all_of(frame.pixels.begin() + y_bytes, frame.pixels.end(), [](auto v) { return v == 129; }));
       }
       return true;
     });
-    assert(result == (fail_second_context ? 1 : 0));
+    assert(result == ((fail_second_context || fail_vse || short_vse_uv) ? 1 : 0));
   }
-  assert(callbacks == (fail_second_context ? 0U : 1U));
-  assert(stub.isp_opens == (fail_second_context ? 2 : 4));
+  assert(callbacks == ((fail_second_context || fail_vse || short_vse_uv) ? 0U : 1U));
+  assert(stub.isp_opens == (fail_second_context ? 2 : fail_vse ? 1 : 4));
   assert(stub.isp_closes == stub.isp_opens);
-  assert(stub.release_calls == (fail_second_context ? 0 : 4));
+  // An invalid first VSE output releases that VSE/ISP pair immediately;
+  // acquisition has not borrowed the other cameras' outputs yet.
+  assert(stub.release_calls == ((fail_second_context || fail_vse) ? 0 : short_vse_uv ? 2 : profile ? 8 : 4));
+  assert(stub.vse_opens == stub.vse_closes);
+  assert(stub.graph_allocations == stub.graph_frees);
   assert(stub.memory_opens == stub.memory_closes);
 }
 
@@ -443,6 +537,28 @@ int32_t hb_mem_module_close(void) {
 }
 
 int32_t hb_mem_invalidate_buf_with_vaddr(uint64_t, uint64_t) { return 0; }
+int32_t hb_mem_flush_buf_with_vaddr(uint64_t, uint64_t) { return 0; }
+int32_t hb_mem_alloc_graph_buf(int32_t width, int32_t height, int32_t format, int64_t,
+                               int32_t, int32_t, hb_mem_graphic_buf_t* out) {
+  const auto index = stub.graph_allocations++;
+  assert(index < 4 && width == 1280 && height == 1088 && format == MEM_PIX_FMT_NV12);
+  auto& s = stub.scalers[index];
+  const auto stride = width + 64;
+  s.rotated_y.assign(stride * (height + 4), 0xee);
+  s.rotated_uv.assign(stride * (height / 2 + 2), 0xdd);
+  *out = {};
+  out->fd[0] = 800 + static_cast<int>(index);
+  out->width = width; out->height = height; out->stride = stride; out->vstride = height + 4;
+  out->plane_cnt = 2; out->format = format;
+  out->virt_addr[0] = s.rotated_y.data(); out->virt_addr[1] = s.rotated_uv.data();
+  out->size[0] = s.rotated_y.size(); out->size[1] = s.rotated_uv.size();
+  return 0;
+}
+int32_t hb_mem_free_buf(int32_t fd) {
+  assert(fd >= 800 && fd < 804 && !stub.scalers[fd - 800].started);
+  ++stub.graph_frees;
+  return 0;
+}
 
 int32_t hbn_camera_create(camera_config_t* config, camera_handle_t* camera) {
   if (stub.nv12) assert(std::string(config->calib_lname) == "/test/sc132gs_tuning.json");
@@ -475,6 +591,11 @@ int32_t hbn_camera_read_register(camera_handle_t, camera_reg_type_t,
 
 hobot_status hbn_vnode_open(hb_vnode_type type, uint32_t hardware_id, int32_t,
                             hbn_vnode_handle_t* node) {
+  if (type == HB_VSE) {
+    assert(hardware_id == 0);
+    *node = 500 + stub.vse_opens++;
+    return 0;
+  }
   if (type == HB_ISP) {
     assert(hardware_id == 0);
     ++stub.isp_opens;
@@ -486,6 +607,7 @@ hobot_status hbn_vnode_open(hb_vnode_type type, uint32_t hardware_id, int32_t,
 }
 
 void hbn_vnode_close(hbn_vnode_handle_t node) {
+  if (node >= 500 && node < 504) { ++stub.vse_closes; return; }
   for (const auto& nodes : stub.flow_nodes) {
     if (std::find(nodes.begin(), nodes.end(), node) != nodes.end())
       assert(stub.destroying_flow && "flow owns added nodes");
@@ -496,6 +618,7 @@ void hbn_vnode_close(hbn_vnode_handle_t node) {
 }
 
 hobot_status hbn_vnode_set_attr(hbn_vnode_handle_t node, void* raw) {
+  if (node >= 500 && node < 504) return stub.fail_vse ? -1 : 0;
   if (node >= 400) {
     const auto* attr = static_cast<const isp_attr_t*>(raw);
     assert(attr->input_mode == DDR_MODE);
@@ -508,10 +631,28 @@ hobot_status hbn_vnode_set_attr(hbn_vnode_handle_t node, void* raw) {
   return 0;
 }
 hobot_status hbn_vnode_set_attr_ex(hbn_vnode_handle_t, void*) { return 0; }
-hobot_status hbn_vnode_set_ochn_attr(hbn_vnode_handle_t, uint32_t, void*) {
+hobot_status hbn_vnode_set_ochn_attr(hbn_vnode_handle_t node, uint32_t channel, void* raw) {
+  if (node >= 500 && node < 504) {
+    const auto& attr = *static_cast<vse_ochn_attr_t*>(raw);
+    assert(channel == 0 && attr.chn_en && attr.fmt == FRM_FMT_NV12);
+    assert(attr.target_w % 16 == 0 && attr.target_h % 2 == 0);
+    assert(attr.roi.x == 0 && attr.roi.y == 0 && attr.roi.w == 0 && attr.roi.h == 0);
+    auto& s = stub.scalers[node - 500];
+    s.width = attr.target_w; s.height = attr.target_h;
+    s.y.assign((s.width + 16) * (s.height + 8), 0xee);
+    s.uv.assign((s.width + 16) * (s.height / 2 + 4), 0xdd);
+    for (unsigned row = 0; row < s.height; ++row)
+      std::fill_n(s.y.data() + row * (s.width + 16), s.width, 73);
+    for (unsigned row = 0; row < s.height / 2; ++row)
+      std::fill_n(s.uv.data() + row * (s.width + 16), s.width, 129);
+  }
   return 0;
 }
-hobot_status hbn_vnode_set_ichn_attr(hbn_vnode_handle_t, uint32_t, void*) {
+hobot_status hbn_vnode_set_ichn_attr(hbn_vnode_handle_t node, uint32_t, void* raw) {
+  if (node >= 500 && node < 504) {
+    const auto& attr = *static_cast<vse_ichn_attr_t*>(raw);
+    assert(attr.width == 1280 && attr.height == 1088 && attr.fmt == FRM_FMT_NV12);
+  }
   return 0;
 }
 hobot_status hbn_vnode_set_ochn_buf_attr(hbn_vnode_handle_t, uint32_t,
@@ -521,8 +662,24 @@ hobot_status hbn_vnode_set_ochn_buf_attr(hbn_vnode_handle_t, uint32_t,
 
 hobot_status hbn_vnode_getframe(hbn_vnode_handle_t node, uint32_t, uint32_t,
                                 hbn_vnode_image_t* image) {
+  if (node >= 500 && node < 504) {
+    const auto& s = stub.scalers[node - 500];
+    *image = {};
+    image->info.frame_id = 999; image->info.timestamps = 999; // must retain original ISP identity instead
+    auto& b = image->buffer;
+    b.width = s.width; b.height = s.height; b.stride = s.width + 16; b.vstride = s.height + 8;
+    b.format = MEM_PIX_FMT_NV12; b.plane_cnt = 2;
+    b.virt_addr[0] = const_cast<uint8_t*>(s.y.data()); b.virt_addr[1] = const_cast<uint8_t*>(s.uv.data());
+    b.size[0] = s.y.size(); b.size[1] = stub.short_vse_uv ? 1 : s.uv.size();
+    return 0;
+  }
   ++stub.getframe_calls;
   if (stub.nv12) assert(node >= 400 && node < 404);
+  if (stub.starving_isp && node == 400 && stub.produced[0] >= 3 &&
+      (stub.isp_leased[1] || stub.isp_leased[2] || stub.isp_leased[3])) {
+    ++stub.scheduler_stalls;
+    return -110;
+  }
   *image = hbn_vnode_image_t{};
   image->info.frame_id = 17;
   const auto port = static_cast<std::uint64_t>(stub.nv12 ? node - 400 : node - 100);
@@ -530,6 +687,17 @@ hobot_status hbn_vnode_getframe(hbn_vnode_handle_t node, uint32_t, uint32_t,
   image->info.sys_timestamps = 1000100 + port * 100;
   image->info.tv.tv_sec = 12;
   image->info.tv.tv_usec = static_cast<suseconds_t>(3400 + port);
+  image->info.bufferindex = static_cast<int32_t>(port + 3);
+  if (stub.starving_isp) {
+    assert(!stub.isp_leased[port]);
+    const auto tick = stub.produced[port]++ + static_cast<unsigned>(port) * 3;
+    stub.isp_leased[port] = true;
+    image->info.frame_id = 100 + tick;
+    image->info.timestamps = 1000000000ULL + tick * 100000000ULL + port * 100;
+    image->info.sys_timestamps = image->info.timestamps + 12345;
+    std::fill(stub.pixels.begin(), stub.pixels.end(), static_cast<std::uint8_t>(40 + tick));
+    std::fill(stub.uv.begin(), stub.uv.end(), std::uint8_t{129});
+  }
   image->buffer.plane_cnt = 1;
   image->buffer.width = static_cast<int32_t>(kWidth);
   image->buffer.height = static_cast<int32_t>(kHeight);
@@ -548,13 +716,37 @@ hobot_status hbn_vnode_getframe(hbn_vnode_handle_t node, uint32_t, uint32_t,
   return 0;
 }
 
-hobot_status hbn_vnode_releaseframe(hbn_vnode_handle_t, uint32_t,
+hobot_status hbn_vnode_start(hbn_vnode_handle_t node) {
+  assert(node >= 500 && node < 504); stub.scalers[node - 500].started = true; return 0;
+}
+hobot_status hbn_vnode_stop(hbn_vnode_handle_t node) {
+  assert(node >= 500 && node < 504); stub.scalers[node - 500].started = false; return 0;
+}
+hobot_status hbn_vnode_sendframe(hbn_vnode_handle_t node, uint32_t, hbn_vnode_image_t* image) {
+  assert(node >= 500 && node < 504 && stub.scalers[node - 500].started);
+  const auto& b = image->buffer;
+  assert(b.width == 1280 && b.height == 1088 && image->info.frame_id == 17);
+  assert(image->info.bufferindex == 0);
+  // The VSE input is already rotated; alignment bytes must not be mistaken for pixels.
+  for (int row = 0; row < b.height; ++row)
+    assert(std::all_of(b.virt_addr[0] + row * b.stride, b.virt_addr[0] + row * b.stride + b.width,
+                      [](auto v) { return v == 73; }));
+  return 0;
+}
+
+hobot_status hbn_vnode_releaseframe(hbn_vnode_handle_t node, uint32_t,
                                     hbn_vnode_image_t*) {
   ++stub.release_calls;
   if (stub.vnode_closed) ++stub.release_after_close;
   if (stub.release_failures_remaining > 0) {
     --stub.release_failures_remaining;
     return -5;
+  }
+  if (stub.starving_isp && node >= 400 && node < 404) {
+    assert(stub.isp_leased[node - 400]);
+    stub.isp_leased[node - 400] = false;
+    std::fill(stub.pixels.begin(), stub.pixels.end(), std::uint8_t{0xee});
+    std::fill(stub.uv.begin(), stub.uv.end(), std::uint8_t{0xdd});
   }
   return 0;
 }
@@ -595,12 +787,29 @@ hobot_status hbn_vflow_stop(hbn_vflow_handle_t) {
 
 }  // extern "C"
 
+extern "C" int32_t hbn_isp_set_exposure_attr(hbn_vnode_handle_t handle, hbn_isp_exposure_attr_t* attr) {
+  ++stub.exposure_sets;
+  if (stub.fail_exposure_set) return -9;
+  stub.exposure_attributes[handle - 400] = *attr;
+  return 0;
+}
+extern "C" int32_t hbn_isp_get_exposure_attr(hbn_vnode_handle_t handle, hbn_isp_exposure_attr_t* attr) {
+  *attr = stub.exposure_attributes[handle - 400];
+  return 0;
+}
+
 int main() {
+  run_nv12_staggered_start_case();
+  run_nv12_case(false, false, true);
+  run_nv12_case(false, false, true, true);
   run_nv12_case();
   run_nv12_case(true);
   run_nv12_case(false, true);
   run_nv12_group_case();
   run_nv12_group_case(true);
+  for (unsigned profile = 1; profile < 9; ++profile) run_nv12_group_case(false, profile);
+  run_nv12_group_case(false, 4, true);
+  run_nv12_group_case(false, 4, false, true);
   // Initial release fails, close-stage retry succeeds and is counted.
   run_release_case(1, 2, 1);
   // Initial release and both bounded close attempts fail. The VIN is closed,

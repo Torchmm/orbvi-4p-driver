@@ -1,5 +1,7 @@
 #include "orbvi_usb/board/wire_encoder.hpp"
 #include "orbvi_usb/protocol.hpp"
+#include "orbvi_usb/device_control.hpp"
+#include "orbvi_usb/stream_parser.hpp"
 
 #include <algorithm>
 #include <array>
@@ -532,6 +534,30 @@ void test_boot_id() {
   CHECK(!board::parse_linux_boot_id("not-a-uuid", value));
 }
 
+void test_command_between_image_and_lookahead() {
+  using namespace orbvi::usb;
+  auto encoder = vector_encoder();
+  StreamParser parser([](Message&&) {}, ProtocolMode::v2);
+  auto feed = [&](const std::vector<std::uint8_t>& b) { parser.feed(b.data(), b.size()); };
+  feed(encoder.initial_session());
+  auto frame = make_frame(4, 2, board::RawPixelFormat::raw10_le16_lsb, 0);
+  // Same reservation order as the publisher: group, commands, IMU, lookahead.
+  const auto image = encoder.image(frame, 1);
+  ControlResponse response;
+  response.opcode = ControlOpcode::get_time_status;
+  response.request_id = 7; response.status = ControlStatus::accepted;
+  const auto body = encode_device_reply(response, encode_time_status({}));
+  const auto command = encoder.command(body, 5000);
+  const auto imu = encoder.imu(make_imu(1));
+  auto lookahead = encoder;
+  const auto next = lookahead.image_at_sequence(frame, 2, encoder.next_sequence());
+  feed(image); feed(command); feed(imu);
+  encoder.commit_image_sequences(encoder.next_sequence(), 1);
+  feed(next); feed(encoder.periodic_session());
+  CHECK(parser.sequence_errors() == 0 && parser.sequence_gaps() == 0);
+  CHECK(parser.malformed_headers() == 0 && parser.checksum_errors() == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -545,6 +571,7 @@ int main() {
   test_optimized_image_matches_reference();
   test_explicit_sequence_is_transactional();
   test_boot_id();
+  test_command_between_image_and_lookahead();
   std::cout << "board wire encoder tests passed\n";
   return 0;
 }
