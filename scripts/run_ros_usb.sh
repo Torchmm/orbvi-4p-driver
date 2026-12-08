@@ -4,7 +4,7 @@ set -euo pipefail
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$script_dir/.." && pwd)
 install_prefix="$root/.build-all/ros/install"
-config="$root/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb.yaml"
+config="$root/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb.yaml"
 ros_setup=${ROS_SETUP:-/opt/ros/jazzy/setup.bash}
 rmw=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
 rmw_explicit=0
@@ -66,7 +66,7 @@ if ((four_camera_group)); then
 fi
 
 if ((raw8_uvc)); then
-  config="$root/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_raw8_uvc.yaml"
+  config="$root/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb_raw8_uvc.yaml"
 fi
 
 [[ $domain_id =~ ^[0-9]+$ ]] && ((domain_id <= 232)) || {
@@ -103,7 +103,7 @@ group_enabled=false
 if ((four_camera_group)); then
   group_enabled=true
 fi
-command_line=(ros2 launch orbvi_usb_ros orbvi_usb.launch.py "config:=$config"
+command_line=(ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py "config:=$config"
   "four_camera_group_enabled:=$group_enabled"
   "four_camera_group_reliability:=$group_reliability"
   "four_camera_group_qos_depth:=$group_depth")

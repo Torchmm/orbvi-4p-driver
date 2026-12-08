@@ -9,7 +9,7 @@ ROOT = next(p for p in Path(__file__).resolve().parents if (p / 'board').is_dir(
 class ProjectLayout(unittest.TestCase):
     def test_three_project_entries(self):
         for relative in ('protocol/CMakeLists.txt', 'host/CMakeLists.txt',
-                         'board/build-board.sh', 'host/ros2_ws/src/orbvi_usb_ros/package.xml'):
+                         'board/build-board.sh', 'host/ros2_ws/src/orbvi_4p_driver/package.xml'):
             self.assertTrue((ROOT / relative).is_file(), relative)
 
     def test_shared_implementation_has_one_owner(self):
@@ -28,7 +28,7 @@ class ProjectLayout(unittest.TestCase):
             self.assertIn('/protocol/', source, name)
 
     def test_ros_uses_shared_build_targets(self):
-        for package in ('orbvi_usb_ros',):
+        for package in ('orbvi_4p_driver',):
             path = ROOT / 'host/ros2_ws/src' / package / 'CMakeLists.txt'
             self.assertTrue(path.is_file(), str(path))
             source = path.read_text(encoding='utf-8')

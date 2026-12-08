@@ -43,7 +43,7 @@ ROS2 构建无需先编译 PC 工具；公共库由各包 CMake 引入。`protoc
 | 包 | 当前职责 |
 | --- | --- |
 | `orbvi_usb_msgs` | ImageFrame、ImageGroup 与兼容 FourCameraGroup 消息 |
-| `orbvi_usb_ros` | USB/兼容 UVC 接收、完整组发布、IMU、诊断及时间选择 |
+| `orbvi_4p_driver` | USB/兼容 UVC 接收、完整组发布、IMU、诊断及时间选择 |
 | `orbvi_image_proc` | 默认 NV12 启动器、Y 平面视图、可选灰度/彩色预览 |
 
 当前不包含相机内外参加载或 CameraInfo。板端 ISP tuning 仍属于图像生成所需的硬件配置。

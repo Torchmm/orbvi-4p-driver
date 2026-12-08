@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>orbvi_usb_ros</name>
+  <name>orbvi_4p_driver</name>
   <version>0.1.0</version>
   <description>Strict X5US v2 receive-only ROS 2 bridge for ORBVI 4P RAW and IMU data.</description>
   <maintainer email="maintainer@example.invalid">ORBVI USB integration maintainer</maintainer>

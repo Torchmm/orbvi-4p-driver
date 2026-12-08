@@ -49,7 +49,7 @@ source /opt/ros/jazzy/setup.bash
 bash ./host/build_ros.sh --test
 source host/ros2_ws/install/setup.bash
 bash ./scripts/usb_device_acl.sh grant 3652:1056
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py
 ```
 
 配置一次后，该用户的新 Bash 终端统一继承。节点启动时仅提示发布和接收端设置 Fast DDS 64 MiB，不主动读取 XML 或更改环境；Fast DDS 根据电脑的进程环境加载配置。

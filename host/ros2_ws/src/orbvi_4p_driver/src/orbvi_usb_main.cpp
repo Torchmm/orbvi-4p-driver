@@ -1,4 +1,4 @@
-#include "orbvi_usb_ros/orbvi_usb_node_factory.hpp"
+#include "orbvi_4p_driver/orbvi_usb_node_factory.hpp"
 
 #include <rclcpp/rclcpp.hpp>
 
@@ -13,7 +13,7 @@ int main(int argc, char** argv) {
     auto node = orbvi::usb::ros2::make_orbvi_usb_node(rclcpp::NodeOptions{});
     rclcpp::spin(node);
   } catch (const std::exception& exception) {
-    std::cerr << "orbvi_usb_ros: " << exception.what() << '\n';
+    std::cerr << "orbvi_4p_driver: " << exception.what() << '\n';
     result = 2;
   }
   rclcpp::shutdown();

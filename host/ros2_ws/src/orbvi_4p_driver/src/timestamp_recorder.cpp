@@ -3,7 +3,7 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 
-#include "orbvi_usb_ros/orbvi_usb_node_factory.hpp"
+#include "orbvi_4p_driver/orbvi_usb_node_factory.hpp"
 
 #include <algorithm>
 #include <array>
@@ -344,8 +344,8 @@ class TimestampRecorderNode : public rclcpp::Node {
     const auto receive_ns = monotonic_nanoseconds();
     DiagnosticMap selected;
     for (const auto &status : message.status) {
-      if (status.name != "orbvi_usb_ros/usb" &&
-          status.name != "orbvi_usb_ros/x5us") {
+      if (status.name != "orbvi_4p_driver/usb" &&
+          status.name != "orbvi_4p_driver/x5us") {
         continue;
       }
       auto &values = selected[status.name];
@@ -412,7 +412,7 @@ std::vector<std::string> evaluate(
 
   for (const auto &key : {"errors", "disconnects", "control_errors"}) {
     const auto delta = counter_delta(first_diagnostics, diagnostics,
-                                     "orbvi_usb_ros/usb", key);
+                                     "orbvi_4p_driver/usb", key);
     if (!delta) {
       errors.push_back(std::string("USB diagnostic delta missing ") + key);
     } else if (*delta != 0) {
@@ -420,7 +420,7 @@ std::vector<std::string> evaluate(
                        std::to_string(*delta));
     }
   }
-  const auto speed = integer_value(diagnostics, "orbvi_usb_ros/usb", "speed_mbps");
+  const auto speed = integer_value(diagnostics, "orbvi_4p_driver/usb", "speed_mbps");
   if (!speed || *speed < 5000) {
     errors.push_back("USB speed_mbps is missing or below 5000");
   }
@@ -438,7 +438,7 @@ std::vector<std::string> evaluate(
       "imu_decode_dropped",           "unsupported_messages"};
   for (const auto &key : zero_x5us_fields) {
     const auto delta = counter_delta(first_diagnostics, diagnostics,
-                                     "orbvi_usb_ros/x5us", key);
+                                     "orbvi_4p_driver/x5us", key);
     if (!delta) {
       errors.push_back("X5US diagnostic delta missing " + key);
     } else if (*delta != 0) {
@@ -446,10 +446,10 @@ std::vector<std::string> evaluate(
     }
   }
   const auto image_received = counter_delta(
-      first_diagnostics, diagnostics, "orbvi_usb_ros/x5us",
+      first_diagnostics, diagnostics, "orbvi_4p_driver/x5us",
       "image_groups_received");
   const auto image_published = counter_delta(
-      first_diagnostics, diagnostics, "orbvi_usb_ros/x5us",
+      first_diagnostics, diagnostics, "orbvi_4p_driver/x5us",
       "image_groups_published");
   if (!image_received || !image_published ||
       *image_received < *image_published ||
@@ -457,9 +457,9 @@ std::vector<std::string> evaluate(
     errors.push_back("image receive/publish counters are imbalanced");
   }
   const auto imu_received = counter_delta(
-      first_diagnostics, diagnostics, "orbvi_usb_ros/x5us", "imu_received");
+      first_diagnostics, diagnostics, "orbvi_4p_driver/x5us", "imu_received");
   const auto imu_published = counter_delta(
-      first_diagnostics, diagnostics, "orbvi_usb_ros/x5us", "imu_published");
+      first_diagnostics, diagnostics, "orbvi_4p_driver/x5us", "imu_published");
   if (!imu_received || !imu_published || *imu_received != *imu_published) {
     errors.push_back("IMU receive/publish counters are imbalanced");
   }

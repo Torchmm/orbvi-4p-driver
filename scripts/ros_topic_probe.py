@@ -33,8 +33,8 @@ DEFAULT_IMU_QOS_DEPTH = 4096
 MAX_IMU_QOS_DEPTH = 65536
 DIAGNOSTIC_QOS_DEPTH = 10
 TIME_MAPPER_STATUS_NAMES = tuple(
-    [f"orbvi_usb_ros/time/camera{camera}" for camera in range(4)]
-    + ["orbvi_usb_ros/time/imu"]
+    [f"orbvi_4p_driver/time/camera{camera}" for camera in range(4)]
+    + ["orbvi_4p_driver/time/imu"]
 )
 
 REQUIRED_ZERO_STREAM_FIELDS = (
@@ -415,7 +415,7 @@ class TopicProbe(Node):
             self.seen.add("imu")
 
     def inspect_replay_diagnostics(self, statuses: Dict[str, DiagnosticStatus]) -> None:
-        replay = statuses.get("orbvi_usb_ros/replay")
+        replay = statuses.get("orbvi_4p_driver/replay")
         if replay is None:
             self.summary["diagnostics_waiting"] = "replay status not received"
             return
@@ -431,20 +431,20 @@ class TopicProbe(Node):
         self.seen.add("diagnostics")
 
     def inspect_live_diagnostics(self, statuses: Dict[str, DiagnosticStatus]) -> None:
-        usb = statuses.get("orbvi_usb_ros/usb")
-        stream = statuses.get("orbvi_usb_ros/x5us")
-        raw8 = statuses.get("orbvi_usb_ros/uvc_raw8")
+        usb = statuses.get("orbvi_4p_driver/usb")
+        stream = statuses.get("orbvi_4p_driver/x5us")
+        raw8 = statuses.get("orbvi_4p_driver/uvc_raw8")
         timestamp_selection = statuses.get(
-            "orbvi_usb_ros/timestamp_selection")
+            "orbvi_4p_driver/timestamp_selection")
         raw8_required = self.args.camera_transport == "uvc-raw8"
         if usb is None or stream is None or (raw8_required and raw8 is None):
             missing = []
             if usb is None:
-                missing.append("orbvi_usb_ros/usb")
+                missing.append("orbvi_4p_driver/usb")
             if stream is None:
-                missing.append("orbvi_usb_ros/x5us")
+                missing.append("orbvi_4p_driver/x5us")
             if raw8_required and raw8 is None:
-                missing.append("orbvi_usb_ros/uvc_raw8")
+                missing.append("orbvi_4p_driver/uvc_raw8")
             self.summary["diagnostics_waiting"] = "missing " + ", ".join(missing)
             return
 

@@ -99,11 +99,11 @@ cat >"$fake_probe_json" <<'EOF'
         "unsupported_messages": "0"
       }},
       "time_mappers": {
-        "orbvi_usb_ros/time/camera0": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}},
-        "orbvi_usb_ros/time/camera1": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}},
-        "orbvi_usb_ros/time/camera2": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}},
-        "orbvi_usb_ros/time/camera3": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}},
-        "orbvi_usb_ros/time/imu": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}}
+        "orbvi_4p_driver/time/camera0": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}},
+        "orbvi_4p_driver/time/camera1": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}},
+        "orbvi_4p_driver/time/camera2": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}},
+        "orbvi_4p_driver/time/camera3": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}},
+        "orbvi_4p_driver/time/imu": {"level": 0, "values": {"valid": "1", "ready": "1", "residual_within_limit": "1", "rejected_observations": "0", "latest_delivery_residual_ns": "1000000", "maximum_delivery_residual_ns": "2000000", "delivery_residual_limit_ns": "50000000"}}
       }
     }
   }

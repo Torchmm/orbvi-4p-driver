@@ -4,7 +4,7 @@ set -euo pipefail
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$script_dir/.." && pwd)
 install_prefix="$root/.build-all/ros/install"
-config="$root/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb.yaml"
+config="$root/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb.yaml"
 ros_setup=${ROS_SETUP:-/opt/ros/jazzy/setup.bash}
 rmw=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
 domain_id=${ROS_DOMAIN_ID:-83}
@@ -108,7 +108,7 @@ while (($#)); do
 done
 
 if [[ $camera_transport == uvc-raw8 ]]; then
-  config="$root/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_raw8_uvc.yaml"
+  config="$root/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb_raw8_uvc.yaml"
 fi
 
 [[ $timeout =~ ^[1-9][0-9]*$ ]] || { echo "invalid timeout" >&2; exit 2; }
@@ -212,7 +212,7 @@ node_command=(
 )
 audit_summary="$log_dir/four-camera-group.json"
 audit_timestamps="$log_dir/four-camera-group-timestamps.csv"
-audit_command=(ros2 run orbvi_usb_ros orbvi_four_camera_group_audit
+audit_command=(ros2 run orbvi_4p_driver orbvi_four_camera_group_audit
   --ros-args -p "reliability:=$group_reliability" -p "depth:=$group_depth"
   -p "summary_path:=$audit_summary"
   -p "timestamp_csv_path:=$audit_timestamps"

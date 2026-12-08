@@ -35,8 +35,8 @@ ZERO_STREAM_FIELDS = (
 )
 
 TIME_MAPPER_STATUS_NAMES = tuple(
-    [f"orbvi_usb_ros/time/camera{camera}" for camera in range(4)]
-    + ["orbvi_usb_ros/time/imu"]
+    [f"orbvi_4p_driver/time/camera{camera}" for camera in range(4)]
+    + ["orbvi_4p_driver/time/imu"]
 )
 
 

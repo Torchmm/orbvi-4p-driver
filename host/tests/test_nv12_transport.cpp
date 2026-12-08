@@ -1,6 +1,6 @@
 #include "orbvi_usb/protocol.hpp"
 #include "orbvi_usb/image_group_queue.hpp"
-#include "orbvi_usb_ros/core.hpp"
+#include "orbvi_4p_driver/core.hpp"
 #include "orbvi_usb/board/wire_encoder.hpp"
 #ifdef NDEBUG
 #undef NDEBUG

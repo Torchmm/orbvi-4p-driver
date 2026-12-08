@@ -243,7 +243,7 @@ for process_exe in /proc/[0-9]*/exe; do
     exit 1
   fi
   case $running_name in
-    orbvi_usb_receive|orbvi_usb_transport_sink|orbvi_usb_ros_node)
+    orbvi_usb_receive|orbvi_usb_transport_sink|orbvi_4p_driver_node)
       echo "conflicting local USB owner is already running: $running_exe" >&2
       exit 1
       ;;

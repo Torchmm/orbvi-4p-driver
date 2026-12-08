@@ -9,7 +9,7 @@ usb_sysfs_root=${ORBVI_SOAK_USB_SYSFS_ROOT:-/sys/bus/usb/devices}
 soak_lock=${ORBVI_SOAK_LOCK_FILE:-"$root/.build-all/.ros-usb-soak.lock"}
 
 install_prefix="$root/.build-all/ros/install"
-config="$root/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb.yaml"
+config="$root/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb.yaml"
 evidence_root="$root/.build-all/ros-usb-soak"
 rmw=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
 domain_id=${ROS_DOMAIN_ID:-83}
@@ -129,7 +129,7 @@ while (($#)); do
 done
 
 if [[ $camera_transport == uvc-raw8 ]]; then
-  config="$root/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_raw8_uvc.yaml"
+  config="$root/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb_raw8_uvc.yaml"
 fi
 
 positive_integer() {

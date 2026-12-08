@@ -1,6 +1,6 @@
-#include "orbvi_usb_ros/core.hpp"
-#include "orbvi_usb_ros/orbvi_usb_node_factory.hpp"
-#include "orbvi_usb_ros/usb_bulk_source.hpp"
+#include "orbvi_4p_driver/core.hpp"
+#include "orbvi_4p_driver/orbvi_usb_node_factory.hpp"
+#include "orbvi_4p_driver/usb_bulk_source.hpp"
 
 #include "orbvi_usb/image_group_queue.hpp"
 #include "orbvi_usb/control_protocol.hpp"
@@ -273,7 +273,7 @@ class AtomicGaugeGuard {
 class OrbviUsbNode final : public rclcpp::Node {
  public:
   explicit OrbviUsbNode(const rclcpp::NodeOptions& options)
-      : Node("orbvi_usb_ros", options) {
+      : Node("orbvi_4p_driver", options) {
     configure();
     start_pipeline();
   }
@@ -1934,8 +1934,8 @@ class OrbviUsbNode final : public rclcpp::Node {
     diagnostic_msgs::msg::DiagnosticArray array;
     array.header.stamp = get_clock()->now();
     DiagnosticStatus usb_status;
-    usb_status.name = transport_mode_ == "usb" ? "orbvi_usb_ros/usb"
-                                                : "orbvi_usb_ros/replay";
+    usb_status.name = transport_mode_ == "usb" ? "orbvi_4p_driver/usb"
+                                                : "orbvi_4p_driver/replay";
     usb_status.hardware_id = "ORBVI-4P";
     if (transport_mode_ == "replay") {
       std::string replay_error;
@@ -2015,7 +2015,7 @@ class OrbviUsbNode final : public rclcpp::Node {
 
     if (camera_transport_ == "uvc-raw8") {
       DiagnosticStatus uvc_status;
-      uvc_status.name = "orbvi_usb_ros/uvc_raw8";
+      uvc_status.name = "orbvi_4p_driver/uvc_raw8";
       uvc_status.hardware_id = "ORBVI-4P";
       const auto metrics = raw8_source_->metrics();
       if (!metrics.connected) {
@@ -2065,7 +2065,7 @@ class OrbviUsbNode final : public rclcpp::Node {
     }
 
     DiagnosticStatus stream_status;
-    stream_status.name = "orbvi_usb_ros/x5us";
+    stream_status.name = "orbvi_4p_driver/x5us";
     stream_status.hardware_id = "ORBVI-4P";
     bool active = false;
     SessionId session;
@@ -2228,7 +2228,7 @@ class OrbviUsbNode final : public rclcpp::Node {
 
     for (std::size_t camera = 0; camera < 4; ++camera) {
       DiagnosticStatus status;
-      status.name = "orbvi_usb_ros/camera" + std::to_string(camera);
+      status.name = "orbvi_4p_driver/camera" + std::to_string(camera);
       status.hardware_id = "ORBVI-4P";
       std::string encoding;
       PixelFormat format = PixelFormat::unknown;
@@ -2262,7 +2262,7 @@ class OrbviUsbNode final : public rclcpp::Node {
 
       DiagnosticStatus mapper_status;
       const auto& state = shared_mapper_state;
-      mapper_status.name = "orbvi_usb_ros/time/camera" +
+      mapper_status.name = "orbvi_4p_driver/time/camera" +
                            std::to_string(camera);
       mapper_status.hardware_id = "ORBVI-4P";
       mapper_status.level = !state.valid
@@ -2282,11 +2282,11 @@ class OrbviUsbNode final : public rclcpp::Node {
       array.status.push_back(std::move(mapper_status));
     }
 
-    auto imu_time = mapper_diagnostic("orbvi_usb_ros/time/imu",
+    auto imu_time = mapper_diagnostic("orbvi_4p_driver/time/imu",
                                       shared_mapper_state);
     array.status.push_back(std::move(imu_time));
     DiagnosticStatus imu_status;
-    imu_status.name = "orbvi_usb_ros/imu";
+    imu_status.name = "orbvi_4p_driver/imu";
     imu_status.hardware_id = "ORBVI-4P";
     const auto imu_published = counters_.imu_published.load();
     if (counters_.imu_decode_dropped.load() != 0) {
@@ -2316,7 +2316,7 @@ class OrbviUsbNode final : public rclcpp::Node {
     }
     array.status.push_back(std::move(imu_status));
     DiagnosticStatus timestamp_status;
-    timestamp_status.name = "orbvi_usb_ros/timestamp_selection";
+    timestamp_status.name = "orbvi_4p_driver/timestamp_selection";
     timestamp_status.hardware_id = "ORBVI-4P";
     const auto regressions = counters_.time_regressions.load();
     const auto mismatches = counters_.time_session_mismatches.load();

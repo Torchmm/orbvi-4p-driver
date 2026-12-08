@@ -135,7 +135,7 @@ probe_pid=$!
 # Give the independent subscriber participant time to enter discovery before
 # finite best-effort samples begin. The probe itself still enforces timeout.
 sleep 1
-setsid ros2 run orbvi_usb_ros orbvi_usb_ros_node --ros-args \
+setsid ros2 run orbvi_4p_driver orbvi_4p_driver_node --ros-args \
   -p transport.mode:=replay \
   -p time.selection_policy:=auto_device_or_host \
   -p "transport.replay_path:=$stream" \

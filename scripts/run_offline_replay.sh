@@ -113,7 +113,7 @@ log_root="$root/.build-all/replay-logs"
 mkdir -p -- "$log_root"
 export ROS_LOG_DIR="$log_root"
 
-command_line=(ros2 run orbvi_usb_ros orbvi_usb_ros_node --ros-args
+command_line=(ros2 run orbvi_4p_driver orbvi_4p_driver_node --ros-args
   -p transport.mode:=replay
   -p time.selection_policy:=auto_device_or_host
   -p "transport.replay_path:=$stream"

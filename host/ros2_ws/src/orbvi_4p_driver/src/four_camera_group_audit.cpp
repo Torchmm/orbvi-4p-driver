@@ -325,7 +325,7 @@ class FourCameraGroupAudit final : public rclcpp::Node {
     diagnostic_msgs::msg::DiagnosticArray array;
     array.header.stamp = now();
     DiagnosticStatus status;
-    status.name = "orbvi_usb_ros/four_camera_group_subscriber";
+    status.name = "orbvi_4p_driver/four_camera_group_subscriber";
     status.hardware_id = "ORBVI-4P";
     {
       std::lock_guard<std::mutex> lock(mutex_);

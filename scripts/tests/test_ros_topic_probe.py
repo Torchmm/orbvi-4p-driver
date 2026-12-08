@@ -58,7 +58,7 @@ def probe(live_usb=True, ready_file=""):
 
 def valid_live_statuses():
     usb = status(
-        "orbvi_usb_ros/usb",
+        "orbvi_4p_driver/usb",
         DiagnosticStatus.OK,
         "read-only Bulk-IN connected",
         transport_mode="usb",
@@ -73,7 +73,7 @@ def valid_live_statuses():
         errors=0,
     )
     stream = status(
-        "orbvi_usb_ros/x5us",
+        "orbvi_4p_driver/x5us",
         DiagnosticStatus.OK,
         "strict X5US v2 session active",
         transport_mode="usb",
@@ -123,13 +123,13 @@ def valid_live_statuses():
 
 def valid_raw8_uvc_statuses():
     statuses = valid_live_statuses()
-    stream = statuses["orbvi_usb_ros/x5us"]
+    stream = statuses["orbvi_4p_driver/x5us"]
     for value in stream.values:
         if value.key == "camera_mask":
             value.value = "0"
     stream.values.append(KeyValue(key="camera_transport", value="uvc-raw8"))
     raw8 = status(
-        "orbvi_usb_ros/uvc_raw8",
+        "orbvi_4p_driver/uvc_raw8",
         DiagnosticStatus.OK,
         "four-camera RAW8 UVC stream connected",
         connected=1,
@@ -166,7 +166,7 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
         target.args.camera_transport = "uvc-raw8"
         target.args.expected_camera_mask = 0
         statuses = valid_raw8_uvc_statuses()
-        raw8 = statuses["orbvi_usb_ros/uvc_raw8"]
+        raw8 = statuses["orbvi_4p_driver/uvc_raw8"]
         for value in raw8.values:
             if value.key == "sequence_gaps":
                 value.value = "1"
@@ -187,19 +187,19 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
     def test_replay_cannot_pass_as_live_usb(self):
         target = probe()
         replay = status(
-            "orbvi_usb_ros/replay",
+            "orbvi_4p_driver/replay",
             DiagnosticStatus.WARN,
             "file replay; not a USB or live-hardware test",
             transport_mode="replay",
         )
         target.inspect_live_diagnostics({replay.name: replay})
         self.assertNotIn("diagnostics", target.seen)
-        self.assertIn("orbvi_usb_ros/usb", target.summary["diagnostics_waiting"])
+        self.assertIn("orbvi_4p_driver/usb", target.summary["diagnostics_waiting"])
 
     def test_integrity_error_is_rejected(self):
         target = probe()
         statuses = valid_live_statuses()
-        stream = statuses["orbvi_usb_ros/x5us"]
+        stream = statuses["orbvi_4p_driver/x5us"]
         for value in stream.values:
             if value.key == "parser_checksum_errors":
                 value.value = "1"
@@ -209,9 +209,9 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
 
     def test_required_zero_fields_reject_missing_or_nonzero_values(self):
         required = (
-            ("orbvi_usb_ros/usb", "disconnects"),
-            ("orbvi_usb_ros/x5us", "parser_discarded_bytes"),
-            ("orbvi_usb_ros/x5us", "inactive_session_records"),
+            ("orbvi_4p_driver/usb", "disconnects"),
+            ("orbvi_4p_driver/x5us", "parser_discarded_bytes"),
+            ("orbvi_4p_driver/x5us", "inactive_session_records"),
         )
         for status_name, key in required:
             with self.subTest(status=status_name, key=key, condition="missing"):
@@ -235,7 +235,7 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
     def test_parser_buffer_is_required_but_nonzero_is_an_inflight_record(self):
         target = probe()
         statuses = valid_live_statuses()
-        stream = statuses["orbvi_usb_ros/x5us"]
+        stream = statuses["orbvi_4p_driver/x5us"]
         stream.values = [
             value for value in stream.values if value.key != "parser_buffered_bytes"
         ]
@@ -248,7 +248,7 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
 
         target = probe()
         statuses = valid_live_statuses()
-        for value in statuses["orbvi_usb_ros/x5us"].values:
+        for value in statuses["orbvi_4p_driver/x5us"].values:
             if value.key == "parser_buffered_bytes":
                 value.value = "4096"
         target.inspect_live_diagnostics(statuses)
@@ -258,17 +258,17 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
     def test_mapper_statuses_are_required_and_must_be_ready(self):
         target = probe()
         statuses = valid_live_statuses()
-        del statuses["orbvi_usb_ros/time/camera3"]
+        del statuses["orbvi_4p_driver/time/camera3"]
         target.inspect_live_diagnostics(statuses)
         self.assertNotIn("diagnostics", target.seen)
         self.assertIn(
-            "orbvi_usb_ros/time/camera3 status",
+            "orbvi_4p_driver/time/camera3 status",
             target.summary["diagnostics_waiting"],
         )
 
         target = probe()
         statuses = valid_live_statuses()
-        mapper = statuses["orbvi_usb_ros/time/imu"]
+        mapper = statuses["orbvi_4p_driver/time/imu"]
         mapper.level = DiagnosticStatus.WARN
         for value in mapper.values:
             if value.key == "ready":
@@ -278,14 +278,14 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
         target.inspect_live_diagnostics(statuses)
         self.assertNotIn("diagnostics", target.seen)
         self.assertIn(
-            "orbvi_usb_ros/time/imu ready/OK",
+            "orbvi_4p_driver/time/imu ready/OK",
             target.summary["diagnostics_waiting"],
         )
 
     def test_mapper_rejections_are_rejected_but_historical_max_is_evidence(self):
         target = probe()
         statuses = valid_live_statuses()
-        mapper = statuses["orbvi_usb_ros/time/camera0"]
+        mapper = statuses["orbvi_4p_driver/time/camera0"]
         for value in mapper.values:
             if value.key == "rejected_observations":
                 value.value = "1"
@@ -303,7 +303,7 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
     def test_missing_mapper_field_is_rejected(self):
         target = probe()
         statuses = valid_live_statuses()
-        mapper = statuses["orbvi_usb_ros/time/camera1"]
+        mapper = statuses["orbvi_4p_driver/time/camera1"]
         mapper.values = [
             value for value in mapper.values if value.key != "delivery_residual_limit_ns"
         ]
@@ -356,7 +356,7 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
     def test_publisher_count_does_not_satisfy_subscriber_threshold(self):
         target = probe()
         statuses = valid_live_statuses()
-        for value in statuses["orbvi_usb_ros/x5us"].values:
+        for value in statuses["orbvi_4p_driver/x5us"].values:
             if value.key == "imu_published":
                 value.value = "985"
         target.inspect_live_diagnostics(statuses)
@@ -367,7 +367,7 @@ class LiveUsbDiagnosticsTest(unittest.TestCase):
     def test_replay_mode_has_explicit_non_usb_evidence(self):
         target = probe(live_usb=False)
         replay = status(
-            "orbvi_usb_ros/replay",
+            "orbvi_4p_driver/replay",
             DiagnosticStatus.WARN,
             "file replay; not a USB or live-hardware test",
             transport_mode="replay",

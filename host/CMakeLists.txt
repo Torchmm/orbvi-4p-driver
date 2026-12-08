@@ -72,9 +72,9 @@ target_compile_options(orbvi_usb_receive PRIVATE -Wall -Wextra -Wpedantic)
 # Gadget, camera, trigger, ntpd, or board clock configuration.
 add_executable(orbvi_pps_camera_capture
   ${ORBVI_HOST_DIR}/src/pps_camera_capture_main.cpp
-  ${ORBVI_HOST_DIR}/ros2_ws/src/orbvi_usb_ros/src/usb_bulk_source.cpp)
+  ${ORBVI_HOST_DIR}/ros2_ws/src/orbvi_4p_driver/src/usb_bulk_source.cpp)
 target_include_directories(orbvi_pps_camera_capture PRIVATE
-  ${ORBVI_HOST_DIR}/ros2_ws/src/orbvi_usb_ros/include)
+  ${ORBVI_HOST_DIR}/ros2_ws/src/orbvi_4p_driver/include)
 target_link_libraries(orbvi_pps_camera_capture PRIVATE
   orbvi_usb_protocol orbvi_usb_v4l2_raw8 orbvi_usb_libusb_control
   PkgConfig::LIBUSB Threads::Threads)
@@ -187,9 +187,9 @@ if(ORBVI_HOST_BUILD_BOARD_TESTS)
   add_executable(test_nv12_transport
     ${ORBVI_HOST_DIR}/tests/test_nv12_transport.cpp
     ${ORBVI_REPO_ROOT}/board/src/wire_encoder.cpp
-    ${ORBVI_HOST_DIR}/ros2_ws/src/orbvi_usb_ros/src/core.cpp)
+    ${ORBVI_HOST_DIR}/ros2_ws/src/orbvi_4p_driver/src/core.cpp)
   target_include_directories(test_nv12_transport PRIVATE
-    ${ORBVI_REPO_ROOT}/board/include ${ORBVI_HOST_DIR}/ros2_ws/src/orbvi_usb_ros/include)
+    ${ORBVI_REPO_ROOT}/board/include ${ORBVI_HOST_DIR}/ros2_ws/src/orbvi_4p_driver/include)
   target_link_libraries(test_nv12_transport PRIVATE orbvi_usb_raw10 pthread)
   add_test(NAME nv12_transport COMMAND test_nv12_transport)
 endif()

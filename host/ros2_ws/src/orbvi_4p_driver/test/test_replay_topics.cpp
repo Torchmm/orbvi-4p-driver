@@ -209,9 +209,9 @@ void check_synthetic_image_session(std::uint32_t declared_image_version,
       "/orbvi/diagnostics",rclcpp::QoS(10).reliable(),
       [&](diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr message) {
         for(const auto& status:message->status) for(const auto& value:status.values) {
-          if(status.name=="orbvi_usb_ros/replay" && value.key=="complete") complete=value.value=="1";
-          if(status.name=="orbvi_usb_ros/x5us" && value.key=="unsupported_messages") unsupported=std::stoull(value.value);
-          if(status.name=="orbvi_usb_ros/x5us" && value.key=="image_groups_received") received=std::stoull(value.value);
+          if(status.name=="orbvi_4p_driver/replay" && value.key=="complete") complete=value.value=="1";
+          if(status.name=="orbvi_4p_driver/x5us" && value.key=="unsupported_messages") unsupported=std::stoull(value.value);
+          if(status.name=="orbvi_4p_driver/x5us" && value.key=="image_groups_received") received=std::stoull(value.value);
         }
       });
   rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions{},3);
@@ -288,7 +288,7 @@ TEST(ReplayTopics, RealBoardBytesReachTypedRosTopics) {
   rclcpp::NodeOptions observer_options;
   observer_options.use_intra_process_comms(true);
   auto observer = std::make_shared<rclcpp::Node>(
-      "orbvi_usb_ros_replay_observer", observer_options);
+      "orbvi_4p_driver_replay_observer", observer_options);
   std::atomic<std::uint64_t> images{0};
   std::atomic<std::uint64_t> imus{0};
   std::atomic<std::uint64_t> diagnostics{0};
@@ -346,11 +346,11 @@ TEST(ReplayTopics, RealBoardBytesReachTypedRosTopics) {
           [&](diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr message) {
             std::lock_guard<std::mutex> lock(evidence_mutex);
             for (const auto& status : message->status) {
-              if (status.name == "orbvi_usb_ros/replay" &&
+              if (status.name == "orbvi_4p_driver/replay" &&
                   status.message.find("not a USB") != std::string::npos) {
                 replay_diagnostic = true;
               }
-              if (status.name == "orbvi_usb_ros/x5us") {
+              if (status.name == "orbvi_4p_driver/x5us") {
                 for (const auto& value : status.values) {
                   try {
                     if (value.key == "imu_published") {
@@ -511,7 +511,7 @@ TEST(ReplayTopics, RealFourCameraBoardBytesReachEveryTypedRosTopic) {
   rclcpp::NodeOptions observer_options;
   observer_options.use_intra_process_comms(true);
   auto observer = std::make_shared<rclcpp::Node>(
-      "orbvi_usb_ros_cam4_replay_observer", observer_options);
+      "orbvi_4p_driver_cam4_replay_observer", observer_options);
   auto sensor_qos = rclcpp::SensorDataQoS();
   // File replay is intentionally faster than sensor time.  The deep, bounded
   // history prevents the test harness itself from dropping the 1878 IMU
@@ -580,9 +580,9 @@ TEST(ReplayTopics, RealFourCameraBoardBytesReachEveryTypedRosTopic) {
             std::lock_guard<std::mutex> lock(evidence_mutex);
             ++evidence.diagnostics;
             for (const auto& status : message->status) {
-              if (status.name == "orbvi_usb_ros/usb") {
+              if (status.name == "orbvi_4p_driver/usb") {
                 evidence.usb_diagnostic_seen = true;
-              } else if (status.name == "orbvi_usb_ros/replay") {
+              } else if (status.name == "orbvi_4p_driver/replay") {
                 evidence.replay_diagnostic =
                     evidence.replay_diagnostic ||
                     status.message.find("not a USB") != std::string::npos;
@@ -597,7 +597,7 @@ TEST(ReplayTopics, RealFourCameraBoardBytesReachEveryTypedRosTopic) {
                     evidence.replay_complete = value.value == "1";
                   }
                 }
-              } else if (status.name == "orbvi_usb_ros/x5us") {
+              } else if (status.name == "orbvi_4p_driver/x5us") {
                 std::uint64_t malformed = 0;
                 std::uint64_t checksums = 0;
                 std::uint64_t sequences = 0;
@@ -791,19 +791,19 @@ TEST(ReplayTopics, MapperWarmupWaitIsCancelledByDestruction) {
             for (const auto& status : message->status) {
               for (const auto& value : status.values) {
                 try {
-                  if (status.name == "orbvi_usb_ros/replay" &&
+                  if (status.name == "orbvi_4p_driver/replay" &&
                       value.key == "complete") {
                     replay_complete = value.value == "1";
-                  } else if (status.name == "orbvi_usb_ros/x5us" &&
+                  } else if (status.name == "orbvi_4p_driver/x5us" &&
                              value.key == "imu_received") {
                     received = std::stoull(value.value);
-                  } else if (status.name == "orbvi_usb_ros/x5us" &&
+                  } else if (status.name == "orbvi_4p_driver/x5us" &&
                              value.key == "imu_published") {
                     published = std::stoull(value.value);
-                  } else if (status.name == "orbvi_usb_ros/x5us" &&
+                  } else if (status.name == "orbvi_4p_driver/x5us" &&
                              value.key == "imu_queue_samples") {
                     queued = std::stoull(value.value);
-                  } else if (status.name == "orbvi_usb_ros/x5us" &&
+                  } else if (status.name == "orbvi_4p_driver/x5us" &&
                              value.key == "imu_mapping_dropped") {
                     mapping_dropped = std::stoull(value.value);
                   }
@@ -891,16 +891,16 @@ TEST(ReplayTopics, SessionChangeWakesWarmupAndNextSessionPublishesAll) {
             for (const auto& status : message->status) {
               for (const auto& value : status.values) {
                 try {
-                  if (status.name == "orbvi_usb_ros/replay" &&
+                  if (status.name == "orbvi_4p_driver/replay" &&
                       value.key == "complete") {
                     complete.store(value.value == "1");
-                  } else if (status.name == "orbvi_usb_ros/x5us" &&
+                  } else if (status.name == "orbvi_4p_driver/x5us" &&
                              value.key == "imu_published") {
                     diagnosed_published.store(std::stoull(value.value));
-                  } else if (status.name == "orbvi_usb_ros/x5us" &&
+                  } else if (status.name == "orbvi_4p_driver/x5us" &&
                              value.key == "imu_stale_dropped") {
                     diagnosed_stale.store(std::stoull(value.value));
-                  } else if (status.name == "orbvi_usb_ros/x5us" &&
+                  } else if (status.name == "orbvi_4p_driver/x5us" &&
                              value.key == "imu_mapping_dropped") {
                     diagnosed_mapping_dropped.store(
                         std::stoull(value.value));
@@ -974,9 +974,9 @@ TEST(ReplayTopics, StrictPolicyRejectsLegacyImuWithoutHostFallback) {
       [&](diagnostic_msgs::msg::DiagnosticArray::ConstSharedPtr message) {
         for (const auto& status : message->status) {
           for (const auto& value : status.values) {
-            if (status.name == "orbvi_usb_ros/timestamp_selection" && value.key == "strict_rejected")
+            if (status.name == "orbvi_4p_driver/timestamp_selection" && value.key == "strict_rejected")
               rejected.store(std::stoull(value.value));
-            if (status.name == "orbvi_usb_ros/replay" && value.key == "complete")
+            if (status.name == "orbvi_4p_driver/replay" && value.key == "complete")
               complete.store(value.value == "1");
           }
         }

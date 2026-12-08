@@ -1,4 +1,4 @@
-#include "orbvi_usb_ros/usb_bulk_source.hpp"
+#include "orbvi_4p_driver/usb_bulk_source.hpp"
 
 #include "orbvi_usb/control_protocol.hpp"
 #include "orbvi_usb/libusb_control.hpp"

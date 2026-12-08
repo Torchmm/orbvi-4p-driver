@@ -1,4 +1,4 @@
-# ORBVI USB ROS2 bridge
+# orbvi_4p_driver
 
 The bridge receives four-camera images and IMU over X5US Bulk, validates
 CRC/session/group identity, and publishes acquisition timestamps. RAW8 UVC
@@ -12,7 +12,7 @@ Build with `bash ./host/build_ros.sh --test`, source `host/ros2_ws/install/setup
 and run:
 
 ```sh
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py
 ```
 
 The board service must select `--producer-image-transport nv12-bulk` and have
@@ -47,7 +47,8 @@ RGB conversion cost must be measured on the actual onboard computer.
 
 Separate image publishers are not created when `cameras.publish_individual`
 is false. Optional preview conversion can be enabled with
-`publish_derived_images:=true` on the NV12 launch; it provides mono8/bgr8 topics
+`ros2 launch orbvi_image_proc orbvi_nv12.launch.py publish_derived_images:=true`;
+it provides mono8/bgr8 topics
 without CameraInfo. The legacy FourCameraGroup message also has no CameraInfo.
 
 CameraInfo removal and per-frame headers change the ROS2 message schema.

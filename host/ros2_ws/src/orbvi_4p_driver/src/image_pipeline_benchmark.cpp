@@ -1,4 +1,4 @@
-#include "orbvi_usb_ros/core.hpp"
+#include "orbvi_4p_driver/core.hpp"
 
 #include "orbvi_usb/raw10.hpp"
 
@@ -70,7 +70,7 @@ Options parse_options(int argc, char** argv) {
           parse_nonnegative_double(argv[++index], "throughput threshold");
     } else if (argument == "--help" || argument == "-h") {
       std::cout
-          << "Usage: orbvi_usb_ros_image_benchmark [options]\n"
+          << "Usage: orbvi_4p_driver_image_benchmark [options]\n"
           << "  --iterations N                    timed four-camera groups (default 60)\n"
           << "  --workers N                       persistent workers, 1..4 (default 4)\n"
           << "  --minimum-groups-per-second RATE  failure gate (default 30)\n"
@@ -250,7 +250,7 @@ int main(int argc, char** argv) {
     std::cout << "result=PASS\n";
     return 0;
   } catch (const std::exception& exception) {
-    std::cerr << "orbvi_usb_ros_image_benchmark: " << exception.what() << '\n';
+    std::cerr << "orbvi_4p_driver_image_benchmark: " << exception.what() << '\n';
     return 2;
   }
 }

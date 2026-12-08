@@ -9,7 +9,7 @@
 ```bash
 source /opt/ros/humble/setup.bash
 source "$HOME/orbvi-4p-driver/host/ros2_ws/install/setup.bash"
-ros2 pkg prefix orbvi_usb_ros
+ros2 pkg prefix orbvi_4p_driver
 printenv ROS_DOMAIN_ID RMW_IMPLEMENTATION ROS_LOCALHOST_ONLY FASTRTPS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_FROM_XML
 ```
 
@@ -30,7 +30,7 @@ ros2 topic info /orbvi/diagnostics --verbose
 ros2 interface show orbvi_usb_msgs/msg/ImageGroup
 ```
 
-默认接收节点为 `/orbvi_usb_ros`。三个业务话题的 **Publisher** 信息应为：
+默认接收节点为 `/orbvi_4p_driver`。三个业务话题的 **Publisher** 信息应为：
 
 | 话题 | 类型 | Reliability | History / Depth |
 | --- | --- | --- | --- |
@@ -68,7 +68,7 @@ Humble 的 `topic hz` 使用传感器 QoS，可以接收上述图像和 IMU；�
 ```bash
 ros2 topic echo /orbvi/imu0 --once --qos-reliability reliable
 ros2 topic echo /orbvi/image_group --once --field header --qos-reliability best_effort
-ros2 param get /orbvi_usb_ros time.selection_policy
+ros2 param get /orbvi_4p_driver time.selection_policy
 ```
 
 IMU 应有持续变化的采集时间戳、`angular_velocity`（rad/s）和 `linear_acceleration`（m/s²）。静置时角速度接近零，加速度包含重力；本工程没有姿态解算，`orientation_covariance[0] = -1` 表示不提供姿态，属于预期。
@@ -183,7 +183,7 @@ snapshots = []
 
 def receive(msg):
     values = {s.name: {v.key: v.value for v in s.values} for s in msg.status}
-    if 'orbvi_usb_ros/x5us' in values:
+    if 'orbvi_4p_driver/x5us' in values:
         snapshots.append((time.monotonic(), values))
 
 subscription = node.create_subscription(
@@ -202,12 +202,12 @@ try:
     t1, after = snapshots[-1]
     if t1 - t0 < 30:
         raise RuntimeError('诊断未连续覆盖 30 秒，请恢复稳定发布后重测')
-    a = before['orbvi_usb_ros/x5us']
-    b = after['orbvi_usb_ros/x5us']
+    a = before['orbvi_4p_driver/x5us']
+    b = after['orbvi_4p_driver/x5us']
     if a.get('session_id') != b.get('session_id'):
         raise RuntimeError('测量期间会话改变，请在稳定采集后重测')
     print(f'统计时间 {t1 - t0:.2f} 秒')
-    for name in ['orbvi_usb_ros/usb', 'orbvi_usb_ros/camera0']:
+    for name in ['orbvi_4p_driver/usb', 'orbvi_4p_driver/camera0']:
         keep = ['connected', 'speed_mbps', 'require_superspeed', 'width', 'height', 'encoding']
         print(name, {k: v for k, v in after.get(name, {}).items() if k in keep})
     rates = ['image_groups_received', 'image_groups_published', 'imu_received', 'imu_published']
@@ -223,7 +223,7 @@ try:
             raise RuntimeError('累计计数重置，请重新测量')
         print(f'{key}: +{delta}' + (f', {delta / (t1-t0):.2f}/s' if key in rates else ''))
     for key in ['parser_queue_overflows', 'parser_worker_errors', 'control_errors', 'disconnects']:
-        delta = int(after['orbvi_usb_ros/usb'][key]) - int(before['orbvi_usb_ros/usb'][key])
+        delta = int(after['orbvi_4p_driver/usb'][key]) - int(before['orbvi_4p_driver/usb'][key])
         print(f'{key}: +{delta}')
 finally:
     node.destroy_node()
@@ -275,7 +275,7 @@ PY
 
 ### 6.4 Fast DDS 64 MiB SHM 对照结果
 
-确认 RMW 为 `rmw_fastrtps_cpp` 后，在发布与订阅进程均加载 [64 MiB SHM XML](../host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml)，其它采集和 QoS 参数不变：
+确认 RMW 为 `rmw_fastrtps_cpp` 后，在发布与订阅进程均加载 [64 MiB SHM XML](../host/ros2_ws/src/orbvi_4p_driver/config/orbvi_fastdds_shm64.xml)，其它采集和 QoS 参数不变：
 
 | 无写盘订阅 | 原配置 | 64 MiB SHM 配置 |
 | --- | --- | --- |

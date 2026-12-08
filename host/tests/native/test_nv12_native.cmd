@@ -5,7 +5,7 @@ call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build
 if errorlevel 1 exit /b 1
 if not exist build-native-nv12 mkdir build-native-nv12
 cd build-native-nv12
-cl /nologo /std:c++17 /EHsc /W4 /I..\protocol\include /I..\host\include /I..\board\include /I..\host\ros2_ws\src\orbvi_usb_ros\include ..\host\tests\test_nv12_transport.cpp ..\protocol\src\protocol.cpp ..\protocol\src\raw10.cpp ..\host\ros2_ws\src\orbvi_usb_ros\src\core.cpp ..\board\src\wire_encoder.cpp /Fe:test_nv12_transport.exe
+cl /nologo /std:c++17 /EHsc /W4 /I..\protocol\include /I..\host\include /I..\board\include /I..\host\ros2_ws\src\orbvi_4p_driver\include ..\host\tests\test_nv12_transport.cpp ..\protocol\src\protocol.cpp ..\protocol\src\raw10.cpp ..\host\ros2_ws\src\orbvi_4p_driver\src\core.cpp ..\board\src\wire_encoder.cpp /Fe:test_nv12_transport.exe
 if errorlevel 1 exit /b 1
 test_nv12_transport.exe
 if errorlevel 1 exit /b 1

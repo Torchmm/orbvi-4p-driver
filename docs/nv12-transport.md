@@ -43,7 +43,7 @@ SC132GS 外部从模式保留 30 Hz 上限相关的 sensor/MIPI 配置；实际�
 ## 默认发布
 
 ```bash
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py
 ```
 
 | 话题 | 消息类型 | QoS | 默认用途 |

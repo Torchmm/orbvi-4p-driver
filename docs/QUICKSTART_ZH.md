@@ -82,7 +82,7 @@ ros-base 足够运行接收程序，不要求安装桌面/RViz。主机接收路
 repo_dir="$HOME/orbvi-4p-driver"
 cd "$repo_dir"
 test -f protocol/include/orbvi_usb/protocol.hpp
-test -f host/ros2_ws/src/orbvi_usb_ros/package.xml
+test -f host/ros2_ws/src/orbvi_4p_driver/package.xml
 chmod +x host/build_ros.sh scripts/usb_device_acl.sh
 ```
 
@@ -108,7 +108,7 @@ cd "$repo_dir"
 source /opt/ros/jazzy/setup.bash
 bash ./host/build_ros.sh --test --cmake-args -DCMAKE_BUILD_TYPE=Release && source "$repo_dir/host/ros2_ws/install/setup.bash"
 ros2 pkg prefix orbvi_usb_msgs
-ros2 pkg prefix orbvi_usb_ros
+ros2 pkg prefix orbvi_4p_driver
 ros2 pkg prefix orbvi_image_proc
 ros2 interface show orbvi_usb_msgs/msg/ImageGroup
 ```
@@ -184,7 +184,7 @@ repo_dir="$HOME/orbvi-4p-driver"
 source /opt/ros/jazzy/setup.bash
 source "$repo_dir/host/ros2_ws/install/setup.bash"
 export ROS_DOMAIN_ID=0
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py
 ```
 
 默认只启动 USB→ROS2 接收节点，经 Bulk OUT 发 START/KEEPALIVE，正常退出发 STOP。不要同时运行第二个接收器、CLI 抓流工具或另一份相同 launch。
@@ -204,7 +204,7 @@ printenv RMW_IMPLEMENTATION FASTRTPS_DEFAULT_PROFILES_FILE RMW_FASTRTPS_USE_QOS_
 ros2 topic list
 ros2 topic info /orbvi/image_group --verbose
 ros2 topic info /orbvi/imu0 --verbose
-ros2 param get /orbvi_usb_ros time.selection_policy
+ros2 param get /orbvi_4p_driver time.selection_policy
 ros2 topic echo /orbvi/image_group --once --field header --qos-reliability best_effort
 ros2 topic echo /orbvi/imu0 --once --qos-reliability reliable
 ros2 topic echo /orbvi/diagnostics --once
@@ -230,17 +230,17 @@ ROS 还可能出现 rosout、parameter_events，它们不属于三个业务话�
 
 ## 7. 自定义配置与可选预览
 
-默认参数源文件为 `host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_nv12.yaml`。可以复制为独立配置：
+默认参数源文件为 `host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb_nv12.yaml`。可以复制为独立配置：
 
 ```bash
 mkdir -p "$HOME/.config/orbvi"
-cp "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_nv12.yaml" \
+cp "$repo_dir/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb_nv12.yaml" \
   "$HOME/.config/orbvi/orbvi_usb_nv12.yaml"
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py \
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py \
   config:="$HOME/.config/orbvi/orbvi_usb_nv12.yaml"
 ```
 
-退出已有接收器后再运行。编辑复制的文件并重启节点，保留顶层 `orbvi_usb_ros: ros__parameters:` 结构。常用设置为 USB 选择、话题、队列和时间策略。板端已经旋转并按选定分辨率输出，机载端使用 `cameras.rotation_degrees: [0, 0, 0, 0]`，不再旋转。默认1280×1088，其余档位直接沿用USB描述符宽高。升级时，曾复制到用户目录的旧 YAML 也必须把四个90改成0。
+退出已有接收器后再运行。编辑复制的文件并重启节点，保留顶层 `orbvi_4p_driver: ros__parameters:` 结构。常用设置为 USB 选择、话题、队列和时间策略。板端已经旋转并按选定分辨率输出，机载端使用 `cameras.rotation_degrees: [0, 0, 0, 0]`，不再旋转。默认1280×1088，其余档位直接沿用USB描述符宽高。升级时，曾复制到用户目录的旧 YAML 也必须把四个90改成0。
 
 正式运行保持 cameras.publish_individual=false、image_group.enabled=true、image_group.reliability=best_effort、time.selection_policy=auto_device_or_host。旧配置文件需手动更新该时间策略。帧率由板端保存参数或服务默认 GPIO 配置控制，主机订阅器/诊断周期不会改变采集频率。
 
@@ -301,11 +301,11 @@ colcon test-result --test-result-base "$host_build_root/build" --verbose
 ```bash
 sudo install -d /etc/orbvi
 sudo install -m 0644 \
-  "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_nv12.yaml" \
+  "$repo_dir/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb_nv12.yaml" \
   /etc/orbvi/orbvi_usb_nv12.yaml
 printf 'host_install=%s\n' "$host_install"
-ros2 pkg prefix orbvi_usb_ros
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py \
+ros2 pkg prefix orbvi_4p_driver
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py \
   config:=/etc/orbvi/orbvi_usb_nv12.yaml
 ```
 
@@ -329,7 +329,7 @@ sudo tee /usr/local/lib/orbvi/run-usb-ros.sh >/dev/null <<EOF
 set -e
 source /opt/ros/jazzy/setup.bash
 source "$host_install/setup.bash"
-exec ros2 launch orbvi_image_proc orbvi_nv12.launch.py config:=/etc/orbvi/orbvi_usb_nv12.yaml
+exec ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py config:=/etc/orbvi/orbvi_usb_nv12.yaml
 EOF
 sudo chmod 0755 /usr/local/lib/orbvi/run-usb-ros.sh
 ```
@@ -402,7 +402,7 @@ sudo systemctl disable --now orbvi-usb-ros.service
 | `const rclcpp::Clock ... discards qualifiers` | 更新接收节点源码并重新构建；当前版本已兼容 Humble |
 | `rosdep init` SSL handshake timeout | GitHub raw 下载超时，使用简明入口列出的 Ubuntu apt 依赖；不改 TLS 校验设置 |
 | source 提示旧工作区 `.dsv` 格式错误 | 从干净 shell 重新构建，避免继承或加载旧 underlay，见 Humble 恢复步骤 |
-| 找不到 orbvi_usb_ros | 检查构建与 source，使用 ros2 pkg prefix 排除旧环境 |
+| 找不到 orbvi_4p_driver | 检查构建与 source，使用 ros2 pkg prefix 排除旧环境 |
 | 找不到 protocol | 保持完整仓库结构，不只复制 ROS src |
 | USB access denied | ACL/plugdev、udev 是否生效；重插后临时权限是否已丢失 |
 | USB busy/claim 失败 | 退出第二份 ROS/CLI 接收器，检查接口占用 |

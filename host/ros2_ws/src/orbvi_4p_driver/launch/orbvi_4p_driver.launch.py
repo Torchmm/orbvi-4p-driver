@@ -8,7 +8,7 @@ from launch_ros.substitutions import FindPackageShare
 
 def generate_launch_description():
     default_config = PathJoinSubstitution(
-        [FindPackageShare("orbvi_usb_ros"), "config", "orbvi_usb.yaml"]
+        [FindPackageShare("orbvi_4p_driver"), "config", "orbvi_usb_nv12.yaml"]
     )
     config = LaunchConfiguration("config")
     group_enabled = LaunchConfiguration("four_camera_group_enabled")
@@ -37,9 +37,9 @@ def generate_launch_description():
                 description="bounded aggregate DDS history depth",
             ),
             Node(
-                package="orbvi_usb_ros",
-                executable="orbvi_usb_ros_node",
-                name="orbvi_usb_ros",
+                package="orbvi_4p_driver",
+                executable="orbvi_4p_driver_node",
+                name="orbvi_4p_driver",
                 output="screen",
                 parameters=[
                     config,

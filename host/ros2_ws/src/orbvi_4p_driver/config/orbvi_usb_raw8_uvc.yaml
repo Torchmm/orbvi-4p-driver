@@ -1,4 +1,4 @@
-orbvi_usb_ros:
+orbvi_4p_driver:
   ros__parameters:
     transport:
       mode: usb

@@ -6,6 +6,8 @@
 
 首次安装建议直接克隆 Git 仓库：`git clone https://github.com/Torchmm/orbvi-4p-driver.git "$HOME/orbvi-4p-driver"`。已有同名目录时先检查是否为 Git 仓库，ZIP 解压/未带 `.git` 的复制目录不能执行 `git pull`，按下面的非 Git 目录恢复步骤处理。
 
+主驱动 ROS 包、节点名为 `orbvi_4p_driver`，可执行程序为 `orbvi_4p_driver_node`；仓库目录保持 `orbvi-4p-driver`。默认入口为 `ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py`。消息包 `orbvi_usb_msgs` 和 `/orbvi/` 业务话题名称保持不变。升级改名前的安装时，先按恢复步骤备份旧 build/install/log 再重编；自定义 YAML 顶层节点键需改为 `orbvi_4p_driver:`，并更新运行脚本或 systemd 中的启动命令。
+
 ## 编译
 
 命令在机载电脑的 Ubuntu Bash 终端执行。按实际系统安装对应 ROS2：[Ubuntu 22.04 / Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)、[Ubuntu 24.04 / Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html)。已经成功运行的安装无需为检查话题重新编译。
@@ -98,7 +100,7 @@ bash ./host/build_ros.sh --test --executor sequential --cmake-args -DCMAKE_BUILD
 
 ## Fast DDS 大图像传输配置
 
-四目 960×816 NV12 每组约 4.7 MB。当前 Jetson 联调使用 Fast DDS，发布和订阅进程均加载 [64 MiB SHM 配置](ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml)。它保留 UDP，调整共享内存传输段，不修改图像 best_effort、IMU reliable 或板端采集参数。
+四目 960×816 NV12 每组约 4.7 MB。当前 Jetson 联调使用 Fast DDS，发布和订阅进程均加载 [64 MiB SHM 配置](ros2_ws/src/orbvi_4p_driver/config/orbvi_fastdds_shm64.xml)。它保留 UDP，调整共享内存传输段，不修改图像 best_effort、IMU reliable 或板端采集参数。
 
 按下面方法在电脑上为当前运行用户配置一次，之后该用户新开的交互式 Bash 终端统一继承。节点启动时只输出设置 64 MiB 的提醒；节点和 launch 不读取指定路径、不设置环境变量，也不自动修改电脑配置，实际 XML 由 Fast DDS 根据进程环境加载。
 
@@ -113,7 +115,7 @@ if [ -e /etc/fastdds/fastdds.xml ]; then
   sudo cp -a /etc/fastdds/fastdds.xml "/etc/fastdds/fastdds.xml.bak-$(date -u +%Y%m%dT%H%M%SZ)"
 fi
 sudo install -m 0644 \
-  "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_fastdds_shm64.xml" \
+  "$repo_dir/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_fastdds_shm64.xml" \
   /etc/fastdds/fastdds.xml
 ```
 
@@ -154,7 +156,7 @@ df -h /dev/shm
 ```bash
 lsusb
 lsusb -t
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py
 ```
 
 按实际 VID:PID 授权，常见为 `3652:1056` 或 `3652:1055`。默认要求 USB3，`lsusb -t` 应为 `5000M` 或更高；`480M` 是 USB2，使用下一节。临时 ACL 在重插后需重新授予；持久权限和 systemd 见 [详细部署手册](../docs/QUICKSTART_ZH.md)。
@@ -171,18 +173,18 @@ ROS2 接收器会发送 START、KEEPALIVE，Ctrl+C 正常退出时发送 STOP。
 mkdir -p "$HOME/.config/orbvi"
 usb2_config="$HOME/.config/orbvi/orbvi_usb_nv12-usb2.yaml"
 if [ ! -e "$usb2_config" ]; then
-  cp "$repo_dir/host/ros2_ws/src/orbvi_usb_ros/config/orbvi_usb_nv12.yaml" "$usb2_config"
+  cp "$repo_dir/host/ros2_ws/src/orbvi_4p_driver/config/orbvi_usb_nv12.yaml" "$usb2_config"
 fi
 sed -i 's/require_superspeed: true/require_superspeed: false/' "$usb2_config"
 bash ./scripts/usb_device_acl.sh grant 3652:1056
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py config:="$usb2_config"
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py config:="$usb2_config"
 ```
 
 保留图像 best_effort、IMU reliable、`rotation_degrees: [0, 0, 0, 0]` 和 `time.selection_policy: auto_device_or_host`。只放开 USB 速率检查不会自动降低数据量，满尺寸默认值不适合 USB2。
 
 时间戳定义：外部授时有效时，图像/IMU Header 使用板端传来的同步采集时间；否则直接使用机载系统接收时间，不映射板端采样时刻。图像组采用组内最后到达记录的接收时间，四帧 Header 与组 Header 相同；IMU 使用各自完整记录到达主机适配器的时间。USB 排队与批量到达会反映在接收时间中，同批数据可有相同时间戳。
 
-升级前已复制到 `$HOME/.config/orbvi/` 或 `/etc/orbvi/` 的旧 YAML 不会自动更新；将其 `time.selection_policy` 从 `device_or_board` 改为 `auto_device_or_host`，重启接收节点。可用 `ros2 param get /orbvi_usb_ros time.selection_policy` 确认，诊断 `selected_time_source=0` 表示机载接收时间，`1` 表示板端同步采集时间。
+升级前已复制到 `$HOME/.config/orbvi/` 或 `/etc/orbvi/` 的旧 YAML 不会自动更新；将其 `time.selection_policy` 从 `device_or_board` 改为 `auto_device_or_host`，重启接收节点。可用 `ros2 param get /orbvi_4p_driver time.selection_policy` 确认，诊断 `selected_time_source=0` 表示机载接收时间，`1` 表示板端同步采集时间。
 
 ## 部署后检查
 
