@@ -957,7 +957,7 @@ TEST(ReplayTopics, SessionChangeWakesWarmupAndNextSessionPublishesAll) {
 }
 
 // Strict-mode integration checks are registered but require ROS 2 to execute.
-TEST(ReplayTopics, StrictDefaultRejectsLegacyImuWithoutHostFallback) {
+TEST(ReplayTopics, StrictPolicyRejectsLegacyImuWithoutHostFallback) {
   TemporaryReplay replay("strict-no-fallback", synthetic_ready_session(
       synthetic_session_id(0x63), 1, 1000000000ULL, 40));
   int argc = 1; char name[] = "strict_no_fallback"; char* argv[] = {name, nullptr};
@@ -983,6 +983,7 @@ TEST(ReplayTopics, StrictDefaultRejectsLegacyImuWithoutHostFallback) {
       });
   rclcpp::NodeOptions options;
   options.parameter_overrides({
+      rclcpp::Parameter("time.selection_policy", "require_device_sync"),
       rclcpp::Parameter("transport.mode", "replay"),
       rclcpp::Parameter("transport.replay_path", replay.path()),
       rclcpp::Parameter("diagnostics.period_ms", 100)});
@@ -1002,7 +1003,7 @@ TEST(ReplayTopics, StrictDefaultRejectsLegacyImuWithoutHostFallback) {
   (void)imu_sub; (void)diag_sub;
 }
 
-TEST(ReplayTopics, StrictPolicyRejectsSimulationClockAtStartup) {
+TEST(ReplayTopics, DefaultPolicyRejectsSimulationClockAtStartup) {
   int argc = 1; char name[] = "strict_sim_rejection"; char* argv[] = {name, nullptr};
   rclcpp::init(argc, argv);
   rclcpp::NodeOptions options;
