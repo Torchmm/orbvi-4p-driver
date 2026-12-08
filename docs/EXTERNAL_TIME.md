@@ -70,7 +70,7 @@ configure 不覆盖已有配置。复用厂家 ntpd 时不要按上述路径另�
 
 自动时间策略拒绝启动时的 `use_sim_time=true`，保证默认回退使用系统时间；仿真回放可显式选择 `legacy_monotonic_map`。默认新鲜度上限 2500 ms、估计误差上限 5,000,000 ns；板端外部捕获不确定度默认预算 1,000,000 ns。预算不等于已经测得的精度。旧的独立主机 YAML 需手动改为 `auto_device_or_host` 并重启节点。
 
-板端 simulated-mcu、trusted-gnss、disabled 保留为显式兼容模式，不是默认回退机制。生产链路无需启动额外 time_sync 重新发布节点。
+板端 simulated-mcu、trusted-gnss、disabled 保留为显式兼容模式，不是默认回退机制。时间选择直接由 USB 接收节点完成，无需独立的时间转换或重新发布节点。
 
 ## 验证与版本
 

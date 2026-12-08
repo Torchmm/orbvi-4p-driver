@@ -60,18 +60,6 @@ target_compile_options(orbvi_board_time_metadata PRIVATE
 
 endif()
 
-# Offline-only clock/PPS/USB timing auditor. It consumes explicit CSV
-# evidence, labels simulated input as such, and never opens a device or changes
-# a clock.
-add_executable(orbvi_time_sync_analyze ${ORBVI_HOST_DIR}/src/time_sync_analyze_main.cpp)
-target_link_libraries(orbvi_time_sync_analyze PRIVATE
-  orbvi_clock_sync)
-target_compile_options(orbvi_time_sync_analyze PRIVATE
-  -Wall -Wextra -Wpedantic)
-
-install(TARGETS orbvi_time_sync_analyze
-  RUNTIME DESTINATION bin COMPONENT time_sync)
-
 add_executable(orbvi_usb_receive ${ORBVI_HOST_DIR}/src/receiver_main.cpp)
 target_link_libraries(orbvi_usb_receive PRIVATE
   orbvi_usb_protocol orbvi_usb_capture orbvi_usb_receiver_summary
@@ -256,39 +244,6 @@ endif()
       --session-id 9001)
   set_tests_properties(gnss_observer_offline PROPERTIES
     PASS_REGULAR_EXPRESSION "absolute_time_valid=1.*result=PASS")
-  add_test(NAME gnss_adb_supervisor_dry_run
-    COMMAND bash ${ORBVI_REPO_ROOT}/host/tools/time_sync/run_gnss_observer_adb.sh
-      --serial TEST-SERIAL
-      --pps-capture-uncertainty-ns 5000
-      --expected-sha256
-        fbc9c7fdf375f353a51124b00c5f32570d32519b98b6c2b593eba770c29d1216
-      --once --dry-run)
-  set_tests_properties(gnss_adb_supervisor_dry_run PROPERTIES
-    PASS_REGULAR_EXPRESSION
-      "DRY_RUN_ONLY_NO_DEVICE_CONTACT.*trust=untrusted.*reconnect=disabled")
-  add_test(NAME time_sync_analyze_cli_help
-    COMMAND orbvi_time_sync_analyze --help)
-  add_test(NAME time_sync_analyze_affine
-    COMMAND orbvi_time_sync_analyze
-      --mode affine
-      --input ${ORBVI_HOST_DIR}/tests/data/time_sync_affine.csv
-      --source BOARD_MONOTONIC --target GNSS_UTC
-      --map 11000000000)
-  set_tests_properties(time_sync_analyze_affine PROPERTIES
-    PASS_REGULAR_EXPRESSION "result=PASS")
-  add_test(NAME time_sync_analyze_pps
-    COMMAND orbvi_time_sync_analyze
-      --mode pps
-      --input ${ORBVI_HOST_DIR}/tests/data/time_sync_pps.csv)
-  set_tests_properties(time_sync_analyze_pps PROPERTIES
-    PASS_REGULAR_EXPRESSION "absolute_time_valid=1")
-  add_test(NAME time_sync_analyze_usb
-    COMMAND orbvi_time_sync_analyze
-      --mode usb
-      --input ${ORBVI_HOST_DIR}/tests/data/time_sync_usb.csv
-      --map 9005000000)
-  set_tests_properties(time_sync_analyze_usb PROPERTIES
-    PASS_REGULAR_EXPRESSION "result=PASS")
   add_executable(test_control_protocol ${ORBVI_REPO_ROOT}/protocol/tests/test_control_protocol.cpp)
   target_link_libraries(test_control_protocol PRIVATE orbvi_usb_protocol)
   target_compile_options(test_control_protocol PRIVATE

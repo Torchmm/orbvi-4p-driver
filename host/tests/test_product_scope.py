@@ -8,20 +8,18 @@ class ProductScopeTest(unittest.TestCase):
         files = ['protocol/CMakeLists.txt', 'host/CMakeLists.txt',
                  'protocol/tests/package_consumer/CMakeLists.txt',
                  'protocol/tests/package_consumer/main.cpp',
-                 'host/src/time_sync_analyze_main.cpp',
-                 'host/ros2_ws/src/orbvi_time_sync/CMakeLists.txt',
-                 'host/ros2_ws/src/orbvi_time_sync_msgs/CMakeLists.txt',
-                 'host/tools/time_sync/build_time_sync.sh', 'host/tools/time_sync/run_time_sync.sh']
+                 'host/ros2_ws/src/orbvi_usb_ros/CMakeLists.txt',
+                 'board/time_sync/build_observers.sh', 'board/time_sync/orbvi-time-ctl']
         for name in files:
             with self.subTest(path=name):
-                self.assertNotRegex((ROOT / name).read_text(), r'(?i)livox|lidar')
+                self.assertNotRegex((ROOT / name).read_text(encoding='utf-8'), r'(?i)livox|lidar')
 
     def test_product_nodes_and_profiles_do_not_offer_lidar(self):
-        package = ROOT / 'host/ros2_ws/src/orbvi_time_sync'
+        package = ROOT / 'host/ros2_ws/src/orbvi_usb_ros'
         for directory in ['src', 'include', 'launch', 'config', 'scripts', 'test']:
             for path in (package / directory).rglob('*'):
                 if path.is_file() and '__pycache__' not in str(path):
-                    text = path.read_text()
+                    text = path.read_text(encoding='utf-8')
                     # Numeric wire tags remain reserved for older recorded data.
                     text = '\n'.join(line for line in text.splitlines()
                                      if 'ClockDomain::livox_' not in line)

@@ -398,8 +398,8 @@ sudo systemctl disable --now orbvi-usb-ros.service
 | 找不到 ament/ROS setup | 安装 Jazzy，检查 /opt/ros/jazzy/setup.bash |
 | Humble 构建脚本却找 Jazzy | 显式导出 `ROS_SETUP=/opt/ros/humble/setup.bash`，按实际 ROS 版本加载环境 |
 | `fatal: not a git repository` | ZIP/复制目录不能 pull；先保留原目录再 clone，不使用 git init 代替更新，见简明入口 |
-| `target_link_libraries` 混用 keyword/plain | 更新包含 `orbvi_time_sync_core` ament PUBLIC 修复的源码后重新配置构建 |
-| `const rclcpp::Clock ... discards qualifiers` | 更新同时修复 USB/授时两个节点的源码（30e17c5 起），const 辅助函数使用 `this->now()` |
+| 构建或加载环境提到已删除的独立授时包 | 更新源码，从干净 shell 备份旧 build/install/log 后重新构建，见 Humble 恢复步骤 |
+| `const rclcpp::Clock ... discards qualifiers` | 更新接收节点源码并重新构建；当前版本已兼容 Humble |
 | `rosdep init` SSL handshake timeout | GitHub raw 下载超时，使用简明入口列出的 Ubuntu apt 依赖；不改 TLS 校验设置 |
 | source 提示旧工作区 `.dsv` 格式错误 | 从干净 shell 重新构建，避免继承或加载旧 underlay，见 Humble 恢复步骤 |
 | 找不到 orbvi_usb_ros | 检查构建与 source，使用 ros2 pkg prefix 排除旧环境 |

@@ -28,7 +28,7 @@ class ProjectLayout(unittest.TestCase):
             self.assertIn('/protocol/', source, name)
 
     def test_ros_uses_shared_build_targets(self):
-        for package in ('orbvi_usb_ros', 'orbvi_time_sync'):
+        for package in ('orbvi_usb_ros',):
             path = ROOT / 'host/ros2_ws/src' / package / 'CMakeLists.txt'
             self.assertTrue(path.is_file(), str(path))
             source = path.read_text(encoding='utf-8')

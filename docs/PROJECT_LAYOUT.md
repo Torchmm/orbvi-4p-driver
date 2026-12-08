@@ -15,9 +15,8 @@ orbvi_usb/
 │   └── build-board.sh       AArch64 构建
 ├── host/
 │   ├── src/、include/       PC USB 接收、记录、分析与 V4L2 兼容工具
-│   ├── ros2_ws/src/         ROS2 消息、接收节点和可选图像/时间工具
-│   ├── tests/native/        Windows 本地测试入口
-│   └── tools/time_sync/    可选时间观察与兼容工具
+│   ├── ros2_ws/src/         ROS2 消息、接收节点和可选图像工具
+│   └── tests/native/        Windows 本地测试入口
 ├── protocol/               唯一的公共协议、图像布局和时间模型实现
 ├── scripts/                联合构建、板端管理和兼容验收入口
 ├── docs/                   当前说明
@@ -46,7 +45,6 @@ ROS2 构建无需先编译 PC 工具；公共库由各包 CMake 引入。`protoc
 | `orbvi_usb_msgs` | ImageFrame、ImageGroup 与兼容 FourCameraGroup 消息 |
 | `orbvi_usb_ros` | USB/兼容 UVC 接收、完整组发布、IMU、诊断及时间选择 |
 | `orbvi_image_proc` | 默认 NV12 启动器、Y 平面视图、可选灰度/彩色预览 |
-| `orbvi_time_sync_msgs`、`orbvi_time_sync` | 保留的时间观察/重新发布兼容功能，默认生产链路不需要启动 |
 
 当前不包含相机内外参加载或 CameraInfo。板端 ISP tuning 仍属于图像生成所需的硬件配置。
 
