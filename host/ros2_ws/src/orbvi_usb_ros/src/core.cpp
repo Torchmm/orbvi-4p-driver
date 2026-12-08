@@ -679,14 +679,18 @@ TimestampSelection TimestampSelector::select(
         device_time &&
         previous_source_ != SelectedTimeSource::host_fallback &&
         metadata.sync_generation != previous_generation_;
-    // A new device timeline may deliberately use an epoch far from the host
-    // and may step backwards. The node coordinates this boundary for both
-    // streams and rejects obsolete queued generations before selection.
-    const bool new_device_timeline = config_.require_device_sync &&
-        (result.generation_changed || metadata.source != previous_device_source_ ||
-         metadata.session_id != previous_session_id_);
+    // Host and externally synchronised clocks may have different epochs.
+    // Accept an explicit source/device timeline transition without treating it
+    // as an in-stream regression; retain the source/generation diagnostics.
+    const bool new_device_timeline = result.source_changed ||
+        (device_time && (result.generation_changed ||
+                        metadata.source != previous_device_source_ ||
+                        metadata.session_id != previous_session_id_));
+    // Multiple records may share the same host receive timestamp. Preserve
+    // that timestamp instead of dropping samples or inventing nanoseconds.
     result.timestamp_regressed = !new_device_timeline &&
-        result.timestamp_ns <= previous_timestamp_ns_;
+        (result.timestamp_ns < previous_timestamp_ns_ ||
+         (device_time && result.timestamp_ns == previous_timestamp_ns_));
     if (!config_.require_device_sync && previous_host_receive_ros_ns_ > 0) {
       const auto stamp_delta = result.timestamp_ns - previous_timestamp_ns_;
       const auto receive_delta =
@@ -697,16 +701,8 @@ TimestampSelection TimestampSelector::select(
     }
   }
 
-  // Compatibility mode gives a decreasing trusted device candidate one
-  // explicit host-time fallback attempt. A regressing host/simulation clock is rejected until a
-  // session reset, rather than silently fabricating monotonic timestamps.
-  if (!config_.require_device_sync && result.timestamp_regressed && trusted_device_time &&
-      host_receive_ros_ns > previous_timestamp_ns_) {
-    result.source = SelectedTimeSource::host_fallback;
-    result.timestamp_ns = host_receive_ros_ns;
-    result.source_changed = result.source != previous_source_;
-    result.timestamp_regressed = false;
-  }
+  // Regressions within one source/timeline are rejected. In particular, a
+  // malformed externally synchronised sequence is not relabelled as host time.
   if (result.timestamp_regressed) return result;
 
   result.valid = true;

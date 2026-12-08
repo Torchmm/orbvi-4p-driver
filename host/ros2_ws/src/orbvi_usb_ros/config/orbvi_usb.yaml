@@ -75,8 +75,8 @@ orbvi_usb_ros:
       qos_depth: 2
       reliability: best_effort
     time:
-      # External time while locked, otherwise mapped board acquisition time.
-      selection_policy: device_or_board
+      # Valid external acquisition time, otherwise host system receive time.
+      selection_policy: auto_device_or_host
       maximum_sync_age_ms: 2500
       maximum_estimated_error_ns: 5000000
       maximum_timeline_jump_ms: 100

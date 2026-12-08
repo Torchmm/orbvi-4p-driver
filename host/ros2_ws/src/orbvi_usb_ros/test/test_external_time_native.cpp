@@ -42,7 +42,7 @@ void test_mapper_wire_selection() {
     }
   };
   feed(1, 40, epoch);
-  // Default product policy must use board acquisition time before external lock.
+  // Explicit device_or_board compatibility policy keeps local board time.
   TimestampSelectionConfig board_policy;
   board_policy.require_device_sync = true;
   board_policy.allow_board_clock = true;
@@ -178,6 +178,53 @@ void test_mapper_wire_selection() {
 }
 void test_selectors() {
   test_mapper_wire_selection();
+  // The product fallback uses the onboard computer's receive clock, even when
+  // the board has a usable but externally unsynchronised clock mapping.
+  TimestampSelector product_camera, product_imu;
+  auto unsynchronised = locked(1700000000000000000ULL);
+  unsynchronised.state = TimeSyncState::board_clock;
+  unsynchronised.source = TimeSource::system_clock;
+  unsynchronised.flags = kTimeSensorMappingValid;
+  for (auto* selector : {&product_camera, &product_imu}) {
+    const auto host = selector->select(unsynchronised, 1800000000000000000LL, false);
+    assert(host.valid && host.source == SelectedTimeSource::host_fallback);
+    assert(host.timestamp_ns == 1800000000000000000LL);
+    const auto same_batch = selector->select(unsynchronised, 1800000000000000000LL, false);
+    assert(same_batch.valid && same_batch.timestamp_ns == host.timestamp_ns);
+    // A valid external epoch must be selected even when behind the host clock.
+    const auto external = selector->select(locked(1700000000000000000ULL),
+                                           1800000000001000000LL, false);
+    assert(external.valid && external.source == SelectedTimeSource::device_sync);
+    assert(external.timestamp_ns == 1700000000000000000LL);
+    const auto host_again = selector->select(unsynchronised, 1800000000002000000LL, false);
+    assert(host_again.valid && host_again.source == SelectedTimeSource::host_fallback);
+    assert(host_again.timestamp_ns == 1800000000002000000LL);
+  }
+  TimestampSelector host_behind;
+  assert(host_behind.select(locked(1800000000000000000ULL),
+                            1700000000000000000LL, false).valid);
+  const auto fallback_behind = host_behind.select(unsynchronised,
+                                                 1700000000001000000LL, false);
+  assert(fallback_behind.valid && fallback_behind.source == SelectedTimeSource::host_fallback);
+  TimestampSelector bad_external_sequence;
+  assert(bad_external_sequence.select(locked(1700000000000000000ULL),
+                                       1800000000000000000LL, false).valid);
+  const auto bad_external = bad_external_sequence.select(locked(1699999999999999999ULL),
+                                                         1800000000001000000LL, false);
+  assert(!bad_external.valid && bad_external.timestamp_regressed);
+  assert(bad_external.source == SelectedTimeSource::device_sync);
+  TimestampSelector invalid_external;
+  for (int failure = 0; failure < 4; ++failure) {
+    auto metadata = locked(1700000000000000000ULL);
+    if (failure == 0) metadata.sync_age_ms = 2501;
+    if (failure == 1) metadata.estimated_error_ns = 5000001;
+    if (failure == 2) metadata.flags &= ~kTimeAbsoluteValid;
+    if (failure == 3) metadata.flags &= ~kTimeSensorMappingValid;
+    invalid_external.reset();
+    const auto selected = invalid_external.select(metadata, 1800000000000000000LL, false);
+    assert(selected.valid && selected.source == SelectedTimeSource::host_fallback);
+    assert(selected.timestamp_ns == 1800000000000000000LL);
+  }
   TimestampSelectionConfig config;
   config.require_device_sync = true;
   TimestampSelector camera(config), imu(config);

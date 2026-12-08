@@ -69,7 +69,7 @@ orbvi_usb_ros:
       reliability: best_effort
 
     time:
-      selection_policy: device_or_board
+      selection_policy: auto_device_or_host
       maximum_sync_age_ms: 2500
       maximum_estimated_error_ns: 5000000
       maximum_timeline_jump_ms: 100

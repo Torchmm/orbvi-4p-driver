@@ -486,7 +486,7 @@ class OrbviUsbNode final : public rclcpp::Node {
     time_mapper_ = std::make_unique<MonotonicTimeMapper>(mapper_config);
 
     const auto selection_policy = declare_parameter<std::string>(
-        "time.selection_policy", "device_or_board");
+        "time.selection_policy", "auto_device_or_host");
     if (selection_policy == "device_or_board" || selection_policy == "require_device_sync") {
       require_device_sync_ = true;
       allow_board_clock_ = selection_policy == "device_or_board";
@@ -526,10 +526,10 @@ class OrbviUsbNode final : public rclcpp::Node {
         std::make_unique<TimestampSelector>(selection_config);
     use_sim_time_ = has_parameter("use_sim_time") &&
                     get_parameter("use_sim_time").as_bool();
-    if (require_device_sync_ && use_sim_time_) {
+    if (automatic_timestamp_selection_ && use_sim_time_) {
       throw std::invalid_argument(
-          "device acquisition time cannot use use_sim_time; explicitly choose a "
-          "compatibility/replay time.selection_policy");
+          "automatic system/device timestamp selection cannot use use_sim_time; "
+          "choose legacy_monotonic_map explicitly for simulation/replay");
     }
 
     const auto sensor_depth =
@@ -809,7 +809,10 @@ class OrbviUsbNode final : public rclcpp::Node {
 
   std::int64_t ros_time_at_steady(std::uint64_t receive_steady_ns) const {
     const auto current_steady = steady_now_ns();
-    const auto current_ros = this->now().nanoseconds();
+    const auto current_ros = automatic_timestamp_selection_
+        ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+              std::chrono::system_clock::now().time_since_epoch()).count()
+        : this->now().nanoseconds();
     if (receive_steady_ns > current_steady || current_ros <= 0) return 0;
     const auto age = current_steady - receive_steady_ns;
     if (age > static_cast<std::uint64_t>(
@@ -2340,7 +2343,9 @@ class OrbviUsbNode final : public rclcpp::Node {
                                             ? "board clock acquisition timestamps active; external UTC not locked"
                                             : "external acquisition timestamps active")
                                      : require_device_sync_ ? "strict device acquisition timestamps active" : automatic_timestamp_selection_
-                                     ? "automatic timestamp selection active"
+                                     ? (counters_.selected_time_source.load() == static_cast<std::uint8_t>(SelectedTimeSource::device_sync)
+                                            ? "external synchronized acquisition timestamps active"
+                                            : "host system receive timestamps active; external UTC unavailable")
                                      : "legacy monotonic mapping active";
     }
     timestamp_status.values = {
@@ -2373,7 +2378,7 @@ class OrbviUsbNode final : public rclcpp::Node {
         numeric_value("timeline_jumps", jumps),
         numeric_value("session_mismatches", mismatches),
         key_value("host_fallback_semantics",
-                  "ROS clock sampled when a complete UVC group or X5US "
+                  "host system receive time when a complete UVC group or X5US "
                   "record reaches the host adapter; USB batching is included")};
     array.status.push_back(std::move(timestamp_status));
 

@@ -56,16 +56,19 @@ The board USB wire layout is unchanged.
 
 ## Time selection
 
-The default `device_or_board` policy uses external PPS/RMC-disciplined board
-CLOCK_REALTIME when locked and local board CLOCK_REALTIME otherwise. It maps
-original camera/IMU acquisition timestamps rather than using PC receive time.
-Local time is marked as not externally trusted UTC. Missing external reference
-does not stop publication. Mapping startup/relearning or invalid/stale mapping
-can reject samples; old generations cannot enter the new timeline.
+The default `auto_device_or_host` policy uses board-provided acquisition time
+only when external UTC is locked, metadata/mapping are valid and freshness/error
+limits pass. Otherwise it directly uses onboard-computer system receive time,
+including USB batching and queue delay. It does not map board sampling intervals
+onto the host clock. Equal host receive timestamps are preserved without dropping
+samples. A source transition can change the epoch; same-source regressions remain
+rejected and diagnosed. Device time metadata remains available independently.
 
 `require_device_sync` explicitly enables external-only strict publication.
-`auto_device_or_host` and `legacy_monotonic_map` remain compatibility/replay
-policies. Device policies reject simulation time. See
+`device_or_board` remains an explicit local-board-clock compatibility policy;
+`legacy_monotonic_map` remains available for mapping/replay. Automatic policies
+reject startup simulation time. Existing copied YAML files need their selection
+policy updated and the receiver restarted. See
 [external time](../../../../docs/EXTERNAL_TIME.md).
 
 ## Verification

@@ -73,9 +73,9 @@ ros2 param get /orbvi_usb_ros time.selection_policy
 
 IMU 应有持续变化的采集时间戳、`angular_velocity`（rad/s）和 `linear_acceleration`（m/s²）。静置时角速度接近零，加速度包含重力；本工程没有姿态解算，`orientation_covariance[0] = -1` 表示不提供姿态，属于预期。
 
-时间策略应为 `device_or_board`。图像时间戳与 IMU 时间戳来自同一板端时间体系，但二者采样频率不同，无需逐条相等。重复执行单条检查时，同一会话、同一时间映射代内的时间戳应继续前进；外部授时切换需结合 `sync_generation` 判断。
+时间策略应为 `auto_device_or_host`。有效外部授时使用板端同步采集时间；否则直接使用机载系统接收时间，不映射板端采样间隔。图像组四帧 Header 与组 Header 相同，IMU 使用各自选定时间，二者不要求逐条相等。接收时间可因批量到达而重复；两种来源切换可能改变日历基准，应结合 `selected_time_source`、`sync_generation` 和诊断判断。
 
-尚未连接 PPS/RMC 时，板端日期可能仍为 2000 年。只要本地时间映射有效，就会继续采集发布；这不表示已获得可信 UTC，也不应要求该时间戳接近机载电脑当前日期。不要靠把主机接收时间替换为采集时间来掩盖授时状态。
+未接 PPS/RMC 时，板端日期可能仍为 2000 年，但默认 ROS Header 应接近机载电脑当前系统时间，`selected_time_source=0`；设备仍可报告 BOARD_CLOCK、`absolute_time_valid=false`。同步有效后来源为1，Header 改用板端同步采集时间。若未同步时 Header 仍是旧板端日期，检查是否加载了仍写 `device_or_board` 的旧独立 YAML。
 
 `--once` 收到一条后退出，`--field header` 避免输出大型像素数组；如一直等待，按 Ctrl+C 后排查第 8 节。参数见 [Humble echo 实现](https://github.com/ros2/ros2cli/blob/humble/ros2topic/ros2topic/verb/echo.py)。
 
@@ -141,7 +141,7 @@ PY
 
 低带宽档应看到 cam0～cam3 均为 **640×544、nv12**。字节数按各平面步长计算，不能总是假设没有行填充；若 Y/UV 步长均为 640，每张应为 **522240 字节**。四帧 Header 时间戳应与组 Header 一致，原始每路采集时间另存于 `raw_timestamp_ns` 等数组。
 
-无外部授时时，通常为 `sync_state=5`（BOARD_CLOCK）、`selected_time_source=2`（BOARD_CLOCK）、`sensor_time_mapping_valid=True`、`absolute_time_valid=False`；外部 UTC 锁定对应状态 2 / 来源 1，并需检查有效位。这项检查只确认一组的结构完整；画面内容、持续性和授时精度要分别检查。
+无外部授时时，设备通常为 `sync_state=5`（BOARD_CLOCK）、`absolute_time_valid=False`，但默认 ROS 选择 `selected_time_source=0`（机载接收时间）；设备映射有效位是否已就绪不决定主机接收时间。外部 UTC 锁定对应状态 2 / 来源 1，并需检查有效位。这项检查只确认一组的结构完整；画面内容、持续性和授时精度要分别检查。
 
 ## 6. 检查诊断和丢弃计数
 
@@ -252,6 +252,8 @@ PY
 若 `lsusb -t` 为 480M，USB2 的标称线速折合仅 60 MB/s，实际有效载荷更低；满尺寸四目 10 Hz 已超过理论上限，必须使用 USB3，或选用更低分辨率/帧率。960×816 / 10 Hz 也不能仅凭小于 60 MB/s 就认定实际链路足够。USB 供电、线缆和连接稳定性另行结合断连/错误计数检查。
 
 ### 6.2 本次 Jetson 的实际诊断结果
+
+本节保留时间策略调整前的历史吞吐实测；当前默认时间选择以第 4 节的 `auto_device_or_host` 为准。
 
 用户在 USB3（5000M）、四目 960×816 / 10 Hz、IMU 1000 Hz 设置下，曾用 `topic hz` 看到图像约 6～7 Hz、IMU 约 584 Hz。结束测频后，两次诊断 Header 相隔 **39.001436875 秒**，同一会话的计数为：
 

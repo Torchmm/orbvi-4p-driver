@@ -2,7 +2,7 @@
 
 本工程在 X5 板端采集四目图像和 IMU，经 USB Bulk 传给机载电脑或 Windows 上位机；机载端由 ROS2 节点发布，上位机提供参数控制、预览与录制。当前使用硬件 ISP 输出完整 NV12 彩色图像，默认相机触发频率为 **10 Hz**。满尺寸使用 USB3；USB2 先用 640×544、5 Hz 联调。
 
-外部 PPS＋串口 RMC 时间可通过板端 ntpd 校准系统时钟；未接入或失锁时，继续使用板端时钟对应的采集时间发布。工程不提供 SLAM、位姿估计、相机内外参或 CameraInfo，当前也未接入 PTP。
+外部 PPS＋串口 RMC 时间可通过板端 ntpd 校准系统时钟。机载端默认 `auto_device_or_host`：外部授时有效时使用板端同步采集时间；未接入、未锁定或同步信息失效时，直接使用机载电脑收到完整数据记录时的系统时间，不做板端采样时刻到机载时间的映射。工程不提供 SLAM、位姿估计、相机内外参或 CameraInfo，当前也未接入 PTP。
 
 USB 控制接口支持参数读取、暂存修改、板端持久化保存和 PPS/RMC/ntpd 状态查询，由 Windows 原生上位机直接复用。保存后的配置在下一次启动采集时加载；空闲与采集中都能查询状态，连接本身不会启动采集。Windows 图形界面已在 [app/](app/README.md) 提供，使用 Win32 / WinUSB / 系统媒体组件，无需 Qt。参数范围、响应布局及调用入口见 [USB 控制协议](docs/X5US_V2_PROTOCOL.md#7-控制请求-x5uc)。
 
@@ -89,7 +89,7 @@ BUILD_DIR="$PWD/.build-all/board" bash ./board/build-board.sh
 | [板端编译与部署](docs/OPERATIONS.md) | 交叉工具链/BSP、编译打包、ADB 安装、NV12/10Hz、授时、恢复与验收 |
 | [工程结构](docs/PROJECT_LAYOUT.md) | 源码归属、构建入口、脚本用途 |
 | [NV12 与 ROS2 消息](docs/nv12-transport.md) | 图像组、Y/RGB 使用、话题、QoS、诊断 |
-| [外部授时](docs/EXTERNAL_TIME.md) | PPS/RMC、ntpd、板端时钟回退与恢复 |
+| [外部授时](docs/EXTERNAL_TIME.md) | PPS/RMC、ntpd、机载接收时间回退与同步时间选择 |
 | [时间元数据](docs/TIME_METADATA_PROTOCOL.md) | 状态、来源、有效位与 USB 扩展布局 |
 | [X5US 协议](docs/X5US_V2_PROTOCOL.md) | 帧边界、SESSION、图像/IMU 与控制协议 |
 | [RAW10 兼容工具](docs/RAW10_TOOLCHAIN.md) | 离线校验、无损转换与旋转 |
