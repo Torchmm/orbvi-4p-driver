@@ -63,19 +63,26 @@ The board USB wire layout is unchanged.
 
 ## Time selection
 
-The default `auto_device_or_host` policy uses board-provided acquisition time
-only when external UTC is locked, metadata/mapping are valid and freshness/error
-limits pass. Otherwise it directly uses onboard-computer system receive time,
-including USB batching and queue delay. It does not map board sampling intervals
-onto the host clock. Equal host receive timestamps are preserved without dropping
-samples. A source transition can change the epoch; same-source regressions remain
-rejected and diagnosed. Device time metadata remains available independently.
+Default `device_or_host_mapped` passes fresh trusted external UTC acquisition
+stamps through unchanged. Otherwise it maps the shared board realtime capture
+stamp into the host system epoch. It never mixes raw camera MONOTONIC_RAW with
+IMU MONOTONIC and never substitutes individual receive timestamps for samples.
 
-`require_device_sync` explicitly enables external-only strict publication.
-`device_or_board` remains an explicit local-board-clock compatibility policy;
-`legacy_monotonic_map` remains available for mapping/replay. Automatic policies
-reject startup simulation time. Existing copied YAML files need their selection
-policy updated and the receiver restarted. See
+One mapper serves images and IMU. After >=32 observations spanning >=500 ms,
+it freezes a common lower-envelope offset, preserving acquisition intervals.
+Invalid/stale metadata and calibration warmup suppress publication rather than
+fabricating times. Source 3 is HOST_MAPPED, source 1 is trusted DEVICE_SYNC.
+Raw metadata and external absolute-valid flags are preserved independently.
+
+Session/device-clock generations and large host-clock steps rebuild the model.
+One-way USB delay cannot be separated from offset; this is not hardware UTC
+synchronization. The frozen-offset model does not continuously correct oscillator
+drift; audit the shared diagnostic residuals on long runs. Board error metadata
+does not include this unbounded soft-alignment uncertainty.
+
+`device_or_board`, `require_device_sync`, `auto_device_or_host` and
+`legacy_monotonic_map` remain explicit comparison/compatibility policies.
+Existing copied YAML needs updating and the receiver must restart. See
 [external time](../../../../docs/EXTERNAL_TIME.md).
 
 ## Verification

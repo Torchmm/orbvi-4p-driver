@@ -18,7 +18,7 @@ TEST(ImageGroupMessage, FixedFourMembersSurviveSerialization) {
   input.estimated_error_ns = 1234;
   input.session_id[0] = 0xaa;
   input.sync_state = Group::SYNC_STATE_PPS_LOCKED_SIMULATED;
-  input.selected_time_source = Group::SELECTED_TIME_SOURCE_HOST_FALLBACK;
+  input.selected_time_source = Group::SELECTED_TIME_SOURCE_HOST_MAPPED;
   input.absolute_time_valid = false;
   input.sensor_time_mapping_valid = true;
   for (std::size_t camera = 0; camera < input.frames.size(); ++camera) {

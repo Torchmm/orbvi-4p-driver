@@ -76,8 +76,9 @@ orbvi_4p_driver:
       qos_depth: 2
       reliability: best_effort
     time:
-      # Valid external acquisition time, otherwise host system receive time.
-      selection_policy: auto_device_or_host
+      # External UTC acquisition time, otherwise shared acquisition-to-host clock mapping.
+      selection_policy: device_or_host_mapped
+      host_mapping_calibration_ms: 500
       maximum_sync_age_ms: 2500
       maximum_estimated_error_ns: 5000000
       maximum_timeline_jump_ms: 100

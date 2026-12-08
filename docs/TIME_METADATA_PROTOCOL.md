@@ -74,7 +74,7 @@ SESSION 需声明 TimeMetadata capability 与 IMU v3。原始时间等于加速�
 
 ## ROS2 图像组
 
-`selected_time_source` 与设备来源不是同一个字段：0=HOST_FALLBACK，1=DEVICE_SYNC（外部可信时间），2=BOARD_CLOCK（本地板端采集时间）。默认 `auto_device_or_host` 在外部授时无效时选择0，使用机载系统接收时间；有效时选择1，使用板端同步采集时间。设备元数据仍可报告 BOARD_CLOCK，它不表示 ROS Header 选择了板端时钟。
+`selected_time_source` 与设备来源不是同一个字段：0=HOST_FALLBACK（显式兼容接收时间），1=DEVICE_SYNC（外部可信时间），2=BOARD_CLOCK（本地板端采集时间），3=HOST_MAPPED（公共采集时间软映射到机载时间基准）。默认 `device_or_host_mapped` 在无外部授时时选择3，外部有效时选择1；不会以0补齐无效采集时间。设备元数据仍保留真实来源/有效位，软映射不设置绝对 UTC 有效位。`estimated_error_ns` 保留板端模型误差预算，不包含无法分离的单向 USB 软映射误差。
 
 组保留四路 raw_timestamp_ns、synchronized_timestamp_ns、曝光信息与完整帧头。普通 Header 使用选定公共采集时间，数组保留每路差异。共享发布屏障管理相机与 IMU 的代次切换，拒绝旧队列跨代次混入。
 

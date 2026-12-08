@@ -224,9 +224,12 @@ struct Counters {
   std::atomic<std::uint64_t> imu_decode_dropped{0};
   std::atomic<std::uint64_t> image_device_sync_stamps{0};
   std::atomic<std::uint64_t> image_board_clock_stamps{0};
+  std::atomic<std::uint64_t> image_host_mapped_stamps{0};
   std::atomic<std::uint64_t> image_host_fallback_stamps{0};
   std::atomic<std::uint64_t> imu_device_sync_stamps{0};
   std::atomic<std::uint64_t> imu_board_clock_stamps{0};
+  std::atomic<std::uint64_t> imu_host_mapped_stamps{0};
+  std::atomic<std::uint64_t> time_host_map_waiting{0};
   std::atomic<std::uint8_t> selected_time_source{0};
   std::atomic<std::uint64_t> imu_host_fallback_stamps{0};
   std::atomic<std::uint64_t> time_metadata_invalid{0};
@@ -486,10 +489,12 @@ class OrbviUsbNode final : public rclcpp::Node {
     time_mapper_ = std::make_unique<MonotonicTimeMapper>(mapper_config);
 
     const auto selection_policy = declare_parameter<std::string>(
-        "time.selection_policy", "auto_device_or_host");
-    if (selection_policy == "device_or_board" || selection_policy == "require_device_sync") {
+        "time.selection_policy", "device_or_host_mapped");
+    if (selection_policy == "device_or_host_mapped" ||
+        selection_policy == "device_or_board" || selection_policy == "require_device_sync") {
       require_device_sync_ = true;
-      allow_board_clock_ = selection_policy == "device_or_board";
+      allow_board_clock_ = selection_policy != "require_device_sync";
+      map_board_clock_to_host_ = selection_policy == "device_or_host_mapped";
       automatic_timestamp_selection_ = true;
     } else if (selection_policy == "auto_device_or_host") {
       automatic_timestamp_selection_ = true;
@@ -497,7 +502,7 @@ class OrbviUsbNode final : public rclcpp::Node {
       automatic_timestamp_selection_ = false;
     } else {
       throw std::invalid_argument(
-          "time.selection_policy must be device_or_board, require_device_sync, auto_device_or_host or "
+          "time.selection_policy must be device_or_host_mapped, device_or_board, require_device_sync, auto_device_or_host or "
           "legacy_monotonic_map");
     }
     const auto maximum_sync_age_ms = declare_parameter<std::int64_t>(
@@ -520,6 +525,18 @@ class OrbviUsbNode final : public rclcpp::Node {
         static_cast<std::uint64_t>(maximum_estimated_error_ns);
     selection_config.maximum_timeline_jump_ns =
         maximum_timeline_jump_ms * 1000000;
+    const auto host_calibration_ms = declare_parameter<std::int64_t>(
+        "time.host_mapping_calibration_ms", 500);
+    if (host_calibration_ms < 0 || host_calibration_ms > 60000)
+      throw std::invalid_argument("invalid host clock mapping calibration span");
+    BoardToHostTimeMapperConfig host_mapper_config;
+    host_mapper_config.calibration_samples = static_cast<std::size_t>(calibration_samples);
+    host_mapper_config.minimum_calibration_span_ns =
+        static_cast<std::uint64_t>(host_calibration_ms) * 1000000;
+    host_mapper_config.maximum_host_clock_jump_ns = ros_jump_ms * 1000000;
+    host_mapper_config.maximum_sync_age_ms = selection_config.maximum_sync_age_ms;
+    host_mapper_config.maximum_estimated_error_ns = selection_config.maximum_estimated_error_ns;
+    board_host_mapper_ = std::make_unique<BoardToHostTimeMapper>(host_mapper_config);
     image_timestamp_selector_ =
         std::make_unique<TimestampSelector>(selection_config);
     imu_timestamp_selector_ =
@@ -825,6 +842,8 @@ class OrbviUsbNode final : public rclcpp::Node {
 
   void reset_time_mapper_locked(std::uint64_t producer_start_monotonic_ns) {
     time_mapper_->reset(producer_start_monotonic_ns);
+    if (board_host_mapper_) board_host_mapper_->reset();
+    external_capture_active_.store(false);
     device_timeline_.reset();
     if (image_timestamp_selector_) image_timestamp_selector_->reset();
     if (imu_timestamp_selector_) imu_timestamp_selector_->reset();
@@ -890,10 +909,12 @@ class OrbviUsbNode final : public rclcpp::Node {
         ++counters_.time_generation_transitions;
       }
     }
-    const auto selected =
+    auto selected =
         selector.select(metadata, host_receive_ros_ns,
                         get_clock()->get_clock_type() == RCL_ROS_TIME &&
                         get_clock()->ros_time_is_active());
+    if (map_board_clock_to_host_)
+      external_capture_active_.store(selected.valid && selected.source == SelectedTimeSource::device_sync);
     if (metadata.version != 0 && !selected.metadata_valid) {
       ++counters_.time_metadata_invalid;
     }
@@ -908,6 +929,15 @@ class OrbviUsbNode final : public rclcpp::Node {
       if (require_device_sync_) ++counters_.time_strict_rejected;
       return false;
     }
+    if (map_board_clock_to_host_ && selected.source == SelectedTimeSource::board_clock) {
+      const auto mapped = board_host_mapper_->to_host_time(metadata);
+      if (!mapped) {
+        ++counters_.time_host_map_waiting;
+        return false;
+      }
+      selected.timestamp_ns = *mapped;
+      selected.source = SelectedTimeSource::host_mapped;
+    }
     output = selected.timestamp_ns;
     counters_.selected_time_source = static_cast<std::uint8_t>(selected.source);
     if (selected_source != nullptr) *selected_source = selected.source;
@@ -917,6 +947,9 @@ class OrbviUsbNode final : public rclcpp::Node {
       } else {
         ++counters_.imu_device_sync_stamps;
       }
+    } else if (selected.source == SelectedTimeSource::host_mapped) {
+      if (image_group) ++counters_.image_host_mapped_stamps;
+      else ++counters_.imu_host_mapped_stamps;
     } else if (selected.source == SelectedTimeSource::board_clock) {
       if (image_group) ++counters_.image_board_clock_stamps;
       else ++counters_.imu_board_clock_stamps;
@@ -976,6 +1009,17 @@ class OrbviUsbNode final : public rclcpp::Node {
                                          frame.host_receive_steady_ns,
                                          receive_ros) ||
               notify_mapper;
+        }
+        if (map_board_clock_to_host_) {
+          auto common_time = frame.metadata.time_sync;
+          for (std::size_t camera = 0; camera < 4; ++camera) {
+            if (frame.metadata.camera_synchronized_timestamp_ns[camera] > common_time.synchronized_timestamp_ns) {
+              common_time.synchronized_timestamp_ns = frame.metadata.camera_synchronized_timestamp_ns[camera];
+              common_time.raw_timestamp_ns = frame.metadata.camera[camera].exposure_start_ns;
+            }
+          }
+          if (common_time.state == TimeSyncState::board_clock)
+            board_host_mapper_->observe(common_time, frame.host_receive_steady_ns, receive_ros);
         }
       }
       if (notify_mapper) time_mapper_condition_.notify_all();
@@ -1171,6 +1215,11 @@ class OrbviUsbNode final : public rclcpp::Node {
         for (std::size_t camera = 0; camera < 4; ++camera) {
           if ((complete->camera_mask & (1U << camera)) == 0) continue;
           const auto& frame = complete->frames[camera].message;
+          if (map_board_clock_to_host_ &&
+              complete->frames[camera].descriptor.time_sync.session_id == frame.header.session_id.bytes &&
+              complete->frames[camera].descriptor.time_sync.state == TimeSyncState::board_clock)
+            board_host_mapper_->observe(complete->frames[camera].descriptor.time_sync,
+                frame.host_receive_steady_ns, frame.host_receive_ros_ns);
           notify_mapper =
               observe_time_mapper_locked(
                   frame.header.timestamp_ns, frame.host_receive_steady_ns,
@@ -1200,6 +1249,15 @@ class OrbviUsbNode final : public rclcpp::Node {
           return;
         }
         work.session_generation = session_generation_.load();
+        if (map_board_clock_to_host_) {
+          ImuSample acquisition;
+          std::string decode_error;
+          if (decode_imu_payload(message.payload.data(), message.payload.size(), acquisition, decode_error) &&
+              acquisition.time_sync.session_id == message.header.session_id.bytes &&
+              acquisition.time_sync.state == TimeSyncState::board_clock)
+            board_host_mapper_->observe(acquisition.time_sync,
+                message.host_receive_steady_ns, message.host_receive_ros_ns);
+        }
         notify_mapper = observe_time_mapper_locked(
             message.header.timestamp_ns, message.host_receive_steady_ns,
             ros_time_at_steady(message.host_receive_steady_ns));
@@ -1881,6 +1939,40 @@ class OrbviUsbNode final : public rclcpp::Node {
     DiagnosticStatus status;
     status.name = name;
     status.hardware_id = "ORBVI-4P";
+    if (map_board_clock_to_host_) {
+      const auto mapped = board_host_mapper_->status();
+      const bool external = external_capture_active_.load();
+      const bool residual_ok = mapped.latest_delivery_residual_ns >= -state.delivery_residual_limit_ns &&
+          mapped.latest_delivery_residual_ns <= state.delivery_residual_limit_ns;
+      status.level = external || (mapped.ready && residual_ok)
+          ? DiagnosticStatus::OK : DiagnosticStatus::WARN;
+      status.message = external ? "external UTC acquisition time active; software mapper on standby"
+          : !mapped.ready ? mapped.error
+          : residual_ok ? "shared acquisition-to-host offset ready"
+                        : "shared offset ready; delivery/drift residual exceeds audit limit";
+      status.values = {
+          numeric_value("valid", external || mapped.observations != 0),
+          numeric_value("ready", external || mapped.ready),
+          numeric_value("host_mapping_ready", mapped.ready),
+          numeric_value("model_revision", mapped.model_revision),
+          numeric_value("sync_generation", mapped.sync_generation),
+          numeric_value("accepted_observations", mapped.observations),
+          numeric_value("rejected_observations", mapped.invalid_observations + mapped.obsolete_observations),
+          numeric_value("calibration_span_ns", mapped.calibration_span_ns),
+          numeric_value("board_to_host_offset_ns", mapped.board_to_host_offset_ns),
+          numeric_value("latest_delivery_residual_ns", mapped.latest_delivery_residual_ns),
+          numeric_value("minimum_delivery_residual_ns", mapped.minimum_delivery_residual_ns),
+          numeric_value("maximum_delivery_residual_ns", mapped.maximum_delivery_residual_ns),
+          numeric_value("delivery_residual_limit_ns", state.delivery_residual_limit_ns),
+          numeric_value("residual_within_limit", external || residual_ok),
+          numeric_value("model_resets", mapped.resets),
+          numeric_value("host_clock_jumps", mapped.host_clock_jumps),
+          numeric_value("obsolete_observations", mapped.obsolete_observations),
+          key_value("mapping_model", "host = board_common_acquisition + frozen lower-envelope offset; identical offset for images and IMU"),
+          key_value("source_clock_domain", "synchronized_timestamp_ns in shared board realtime; raw sensor clock domains are not mixed"),
+          key_value("accuracy_limit", "one-way fixed USB delay is not separable; no continuous frequency-drift correction")};
+      return status;
+    }
     if (!state.valid) {
       status.level = DiagnosticStatus::ERROR;
       status.message = state.error.empty() ? "mapping invalid" : state.error;
@@ -2278,7 +2370,8 @@ class OrbviUsbNode final : public rclcpp::Node {
                                          : (state.residual_within_limit
                                                 ? "mapping ready"
                                                 : "delivery residual too large"));
-      mapper_status.values = mapper_diagnostic("unused", state).values;
+      if (map_board_clock_to_host_) mapper_status = mapper_diagnostic(mapper_status.name, state);
+      else mapper_status.values = mapper_diagnostic("unused", state).values;
       array.status.push_back(std::move(mapper_status));
     }
 
@@ -2333,12 +2426,20 @@ class OrbviUsbNode final : public rclcpp::Node {
       timestamp_status.message =
           require_device_sync_ ? "device-time records rejected; inspect mapping/freshness and generation"
                                : "host fallback active or timestamp transition observed";
+    } else if (map_board_clock_to_host_ && !external_capture_active_.load() &&
+               !board_host_mapper_->status().ready) {
+      timestamp_status.level = DiagnosticStatus::WARN;
+      timestamp_status.message = "warming up the shared acquisition-to-host clock mapping";
     } else if (require_device_sync_ && counters_.selected_time_source.load() == 0) {
       timestamp_status.level = DiagnosticStatus::WARN;
       timestamp_status.message = "waiting for a usable board acquisition clock model";
     } else {
       timestamp_status.level = DiagnosticStatus::OK;
-      timestamp_status.message = allow_board_clock_
+      timestamp_status.message = map_board_clock_to_host_
+                                     ? (external_capture_active_.load()
+                                            ? "external synchronized acquisition timestamps active"
+                                            : "shared board acquisition timestamps mapped into host system epoch")
+                                     : allow_board_clock_
                                      ? (counters_.selected_time_source.load() == static_cast<std::uint8_t>(SelectedTimeSource::board_clock)
                                             ? "board clock acquisition timestamps active; external UTC not locked"
                                             : "external acquisition timestamps active")
@@ -2349,18 +2450,21 @@ class OrbviUsbNode final : public rclcpp::Node {
                                      : "legacy monotonic mapping active";
     }
     timestamp_status.values = {
-        key_value("policy", allow_board_clock_ ? "device_or_board" : require_device_sync_ ? "require_device_sync" : automatic_timestamp_selection_
+        key_value("policy", map_board_clock_to_host_ ? "device_or_host_mapped" : allow_board_clock_ ? "device_or_board" : require_device_sync_ ? "require_device_sync" : automatic_timestamp_selection_
                                 ? "auto_device_or_host"
                                 : "legacy_monotonic_map"),
         numeric_value("use_sim_time", use_sim_time_),
         numeric_value("image_device_sync_groups",
                       counters_.image_device_sync_stamps.load()),
         numeric_value("image_board_clock_groups", counters_.image_board_clock_stamps.load()),
+        numeric_value("image_host_mapped_groups", counters_.image_host_mapped_stamps.load()),
         numeric_value("image_host_fallback_groups",
                       counters_.image_host_fallback_stamps.load()),
         numeric_value("imu_device_sync_samples",
                       counters_.imu_device_sync_stamps.load()),
         numeric_value("imu_board_clock_samples", counters_.imu_board_clock_stamps.load()),
+        numeric_value("imu_host_mapped_samples", counters_.imu_host_mapped_stamps.load()),
+        numeric_value("host_mapping_waiting", counters_.time_host_map_waiting.load()),
         numeric_value("selected_time_source", static_cast<unsigned>(counters_.selected_time_source.load())),
         numeric_value("imu_host_fallback_samples",
                       counters_.imu_host_fallback_stamps.load()),
@@ -2378,9 +2482,13 @@ class OrbviUsbNode final : public rclcpp::Node {
         numeric_value("timeline_jumps", jumps),
         numeric_value("session_mismatches", mismatches),
         key_value("host_fallback_semantics",
+                  map_board_clock_to_host_ ? "receive-time fallback disabled; wait for valid shared acquisition mapping" :
                   "host system receive time when a complete UVC group or X5US "
                   "record reaches the host adapter; USB batching is included")};
     array.status.push_back(std::move(timestamp_status));
+
+    if (map_board_clock_to_host_)
+      array.status.push_back(mapper_diagnostic("orbvi_4p_driver/time/board_to_host", shared_mapper_state));
 
     diagnostic_publisher_->publish(std::move(array));
   }
@@ -2460,11 +2568,14 @@ class OrbviUsbNode final : public rclcpp::Node {
   SessionId active_session_id_{};
   SessionInfo active_session_info_{};
   std::unique_ptr<MonotonicTimeMapper> time_mapper_;
+  std::unique_ptr<BoardToHostTimeMapper> board_host_mapper_;
   std::unique_ptr<TimestampSelector> image_timestamp_selector_;
   std::unique_ptr<TimestampSelector> imu_timestamp_selector_;
   bool automatic_timestamp_selection_ = true;
   bool require_device_sync_ = false;
   bool allow_board_clock_ = false;
+  bool map_board_clock_to_host_ = false;
+  std::atomic<bool> external_capture_active_{false};
   std::mutex strict_timeline_gate_;
   DeviceTimelineGate device_timeline_;
   bool use_sim_time_ = false;

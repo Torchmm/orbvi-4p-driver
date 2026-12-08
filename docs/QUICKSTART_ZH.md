@@ -219,7 +219,7 @@ ros2 topic echo /orbvi/diagnostics --once
 
 ROS 还可能出现 rosout、parameter_events，它们不属于三个业务话题。默认没有 CameraInfo 或独立图像话题。算法订阅 ImageGroup 使用 best_effort，订阅 IMU 使用 reliable。
 
-时间策略应为 `auto_device_or_host`。有效外部授时使用板端同步采集时间，否则直接采用机载系统接收时间，包含 USB 排队和批量到达影响，不映射板端采样时刻。已有独立 YAML 需手动更新此项并重启；诊断存在不等于图像和 IMU 已正常发布。不要持续 echo 完整图像数组来判断性能。
+时间策略应为 `device_or_host_mapped`：有效外部授时直接使用板端同步采集时间；否则相机与 IMU 共用板端公共采集时间到机载时钟的固定偏移，保留采样间隔。至少32个观测且跨越500 ms后模型才就绪，预热和无效采集时间期间不以接收时间补齐。已有独立 YAML 需手动更新此项并重启；不要持续 echo 完整图像数组来判断性能。
 
 分别执行 `ros2 topic hz /orbvi/image_group` 和 `ros2 topic hz /orbvi/imu0`，每项观察约 20 秒，Ctrl+C 结束该项。完整的四目尺寸/字节数检查、授时标志、USB2 诊断解读和画面预览见 [话题检查手册](ROS2_TOPIC_CHECK.md)。仅进程启动或话题存在不算数据验收通过。
 
@@ -241,7 +241,7 @@ ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py \
 
 退出已有接收器后再运行。编辑复制的文件并重启节点，保留顶层 `orbvi_4p_driver: ros__parameters:` 结构。常用设置为 USB 选择、话题、队列和时间策略。板端已经旋转并按选定分辨率输出，机载端使用 `cameras.rotation_degrees: [0, 0, 0, 0]`，不再旋转。默认1280×1088，其余档位直接沿用USB描述符宽高。升级时，曾复制到用户目录的旧 YAML 也必须把四个90改成0。
 
-正式运行保持 cameras.publish_individual=false、image_group.enabled=true、image_group.reliability=best_effort、time.selection_policy=auto_device_or_host。旧配置文件需手动更新该时间策略。帧率由板端保存参数或服务默认 GPIO 配置控制，主机订阅器/诊断周期不会改变采集频率。
+正式运行保持 cameras.publish_individual=false、image_group.enabled=true、image_group.reliability=best_effort、time.selection_policy=device_or_host_mapped。旧配置文件需手动更新该时间策略。帧率由板端保存参数或服务默认 GPIO 配置控制，主机订阅器/诊断周期不会改变采集频率。
 
 接收节点已经运行时，推荐另开相同 ROS 环境终端，只运行订阅现有图像组的转换节点：
 

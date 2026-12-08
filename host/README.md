@@ -182,11 +182,11 @@ bash ./scripts/usb_device_acl.sh grant 3652:1056
 ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py config:="$usb2_config"
 ```
 
-保留图像 best_effort、IMU reliable、`rotation_degrees: [0, 0, 0, 0]` 和 `time.selection_policy: auto_device_or_host`。只放开 USB 速率检查不会自动降低数据量，满尺寸默认值不适合 USB2。
+保留图像 best_effort、IMU reliable、`rotation_degrees: [0, 0, 0, 0]` 和 `time.selection_policy: device_or_host_mapped`。只放开 USB 速率检查不会自动降低数据量，满尺寸默认值不适合 USB2。
 
-时间戳定义：外部授时有效时，图像/IMU Header 使用板端传来的同步采集时间；否则直接使用机载系统接收时间，不映射板端采样时刻。图像组采用组内最后到达记录的接收时间，四帧 Header 与组 Header 相同；IMU 使用各自完整记录到达主机适配器的时间。USB 排队与批量到达会反映在接收时间中，同批数据可有相同时间戳。
+时间戳定义：外部授时有效时，图像/IMU Header 直接使用板端同步采集时间；否则先用板端已统一的公共采集时间估计到机载系统时钟的偏移，再由两路共用这一固定偏移。默认收集至少32个观测且跨越500 ms后才发布映射数据，校准就绪前不回退接收时间。图像组及四帧共用最新采集时刻映射后的 Header；IMU 保留自身采样间隔。USB 成批到达只影响递送延迟，不直接写进采样间隔。
 
-升级前已复制到 `$HOME/.config/orbvi/` 或 `/etc/orbvi/` 的旧 YAML 不会自动更新；将其 `time.selection_policy` 从 `device_or_board` 改为 `auto_device_or_host`，重启接收节点。可用 `ros2 param get /orbvi_4p_driver time.selection_policy` 确认，诊断 `selected_time_source=0` 表示机载接收时间，`1` 表示板端同步采集时间。
+旧的用户 YAML 和临时 `device_or_board` 对照配置不会自动更新。将 `time.selection_policy` 改为 `device_or_host_mapped` 并重启节点，或直接使用新的默认 launch。可用 `ros2 param get /orbvi_4p_driver time.selection_policy` 确认；`selected_time_source=3` 表示采集时间软映射到机载时钟，`1` 表示外部同步采集时间。共享模型状态见 `/orbvi/diagnostics` 中的 `orbvi_4p_driver/time/board_to_host`。
 
 ## 部署后检查
 

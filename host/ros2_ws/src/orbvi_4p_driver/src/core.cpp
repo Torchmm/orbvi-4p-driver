@@ -616,6 +616,129 @@ TimeMapperStatus MonotonicTimeMapper::status() const {
   return result;
 }
 
+BoardToHostTimeMapper::BoardToHostTimeMapper(BoardToHostTimeMapperConfig config)
+    : config_(config) {
+  if (config_.calibration_samples == 0 || config_.maximum_host_clock_jump_ns < 0)
+    throw std::invalid_argument("invalid board-to-host clock mapping configuration");
+  state_.error = "waiting for valid board acquisition time";
+}
+
+bool BoardToHostTimeMapper::eligible(const TimeSyncMetadata& metadata) const noexcept {
+  return valid_time_sync_metadata(metadata) &&
+      metadata.state == TimeSyncState::board_clock &&
+      metadata.source == TimeSource::system_clock &&
+      metadata.sensor_time_mapping_valid() &&
+      metadata.sync_age_ms <= config_.maximum_sync_age_ms &&
+      (config_.maximum_estimated_error_ns == 0 ||
+       metadata.estimated_error_ns <= config_.maximum_estimated_error_ns) &&
+      metadata.synchronized_timestamp_ns <=
+          static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+}
+
+void BoardToHostTimeMapper::reset() noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  have_epoch_ = false;
+  have_observation_ = false;
+  state_.ready = false;
+  state_.sync_generation = 0;
+  state_.observations = 0;
+  state_.calibration_span_ns = 0;
+  ++state_.model_revision;
+  ++state_.resets;
+  state_.error = "waiting for valid board acquisition time";
+}
+
+void BoardToHostTimeMapper::begin_epoch(const TimeSyncMetadata& metadata) noexcept {
+  session_id_ = metadata.session_id;
+  have_epoch_ = true;
+  have_observation_ = false;
+  state_.ready = false;
+  state_.sync_generation = metadata.sync_generation;
+  state_.observations = 0;
+  state_.calibration_span_ns = 0;
+  state_.board_to_host_offset_ns = 0;
+  state_.latest_delivery_residual_ns = 0;
+  state_.minimum_delivery_residual_ns = 0;
+  state_.maximum_delivery_residual_ns = 0;
+  ++state_.model_revision;
+  ++state_.resets;
+  state_.error = "calibrating the shared board-to-host clock offset";
+}
+
+bool BoardToHostTimeMapper::observe(const TimeSyncMetadata& metadata,
+    std::uint64_t host_receive_steady_ns,
+    std::int64_t host_receive_system_ns) noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!eligible(metadata) || host_receive_system_ns <= 0 ||
+      host_receive_steady_ns >
+          static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    ++state_.invalid_observations;
+    return false;
+  }
+  if (have_epoch_ && metadata.session_id == session_id_ &&
+      metadata.sync_generation < state_.sync_generation) {
+    ++state_.obsolete_observations;
+    return false;
+  }
+  if (!have_epoch_ || metadata.session_id != session_id_ ||
+      metadata.sync_generation != state_.sync_generation) begin_epoch(metadata);
+  const auto host_epoch_offset = host_receive_system_ns -
+      static_cast<std::int64_t>(host_receive_steady_ns);
+  if (have_observation_ && difference_exceeds(host_epoch_offset,
+          last_system_minus_steady_ns_, config_.maximum_host_clock_jump_ns)) {
+    ++state_.host_clock_jumps;
+    begin_epoch(metadata);
+  }
+  const auto candidate = host_receive_system_ns -
+      static_cast<std::int64_t>(metadata.synchronized_timestamp_ns);
+  if (!have_observation_) {
+    first_receive_steady_ns_ = last_receive_steady_ns_ = host_receive_steady_ns;
+    minimum_candidate_offset_ns_ = candidate;
+  } else {
+    first_receive_steady_ns_ = std::min(first_receive_steady_ns_, host_receive_steady_ns);
+    last_receive_steady_ns_ = std::max(last_receive_steady_ns_, host_receive_steady_ns);
+    minimum_candidate_offset_ns_ = std::min(minimum_candidate_offset_ns_, candidate);
+  }
+  last_system_minus_steady_ns_ = host_epoch_offset;
+  have_observation_ = true;
+  ++state_.observations;
+  state_.calibration_span_ns = last_receive_steady_ns_ - first_receive_steady_ns_;
+  if (!state_.ready && state_.observations >= config_.calibration_samples &&
+      state_.calibration_span_ns >= config_.minimum_calibration_span_ns) {
+    state_.board_to_host_offset_ns = minimum_candidate_offset_ns_;
+    state_.ready = true;
+    state_.error.clear();
+  }
+  const auto reference = state_.ready ? state_.board_to_host_offset_ns
+                                    : minimum_candidate_offset_ns_;
+  std::int64_t residual = 0;
+  if (!add_checked(candidate, -reference, residual)) {
+    ++state_.invalid_observations;
+    return false;
+  }
+  state_.latest_delivery_residual_ns = residual;
+  state_.minimum_delivery_residual_ns = std::min(state_.minimum_delivery_residual_ns, residual);
+  state_.maximum_delivery_residual_ns = std::max(state_.maximum_delivery_residual_ns, residual);
+  return true;
+}
+
+std::optional<std::int64_t> BoardToHostTimeMapper::to_host_time(
+    const TimeSyncMetadata& metadata) const noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!state_.ready || !eligible(metadata) || metadata.session_id != session_id_ ||
+      metadata.sync_generation != state_.sync_generation) return std::nullopt;
+  std::int64_t mapped = 0;
+  if (!add_checked(static_cast<std::int64_t>(metadata.synchronized_timestamp_ns),
+                   state_.board_to_host_offset_ns, mapped) || mapped <= 0)
+    return std::nullopt;
+  return mapped;
+}
+
+BoardToHostTimeMapperStatus BoardToHostTimeMapper::status() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return state_;
+}
+
 TimestampSelector::TimestampSelector(TimestampSelectionConfig config)
     : config_(config) {
   if (config_.maximum_timeline_jump_ns < 0) {

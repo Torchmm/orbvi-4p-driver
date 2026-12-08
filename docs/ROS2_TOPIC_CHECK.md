@@ -73,9 +73,9 @@ ros2 param get /orbvi_4p_driver time.selection_policy
 
 IMU 应有持续变化的采集时间戳、`angular_velocity`（rad/s）和 `linear_acceleration`（m/s²）。静置时角速度接近零，加速度包含重力；本工程没有姿态解算，`orientation_covariance[0] = -1` 表示不提供姿态，属于预期。
 
-时间策略应为 `auto_device_or_host`。有效外部授时使用板端同步采集时间；否则直接使用机载系统接收时间，不映射板端采样间隔。图像组四帧 Header 与组 Header 相同，IMU 使用各自选定时间，二者不要求逐条相等。接收时间可因批量到达而重复；两种来源切换可能改变日历基准，应结合 `selected_time_source`、`sync_generation` 和诊断判断。
+时间策略应为 `device_or_host_mapped`。有效外部授时使用板端同步采集时间；否则用相机和 IMU 共用的固定偏移把公共采集时钟转换到机载系统时间基准，保持采样间隔。图像组四帧 Header 与组 Header 相同，IMU 使用自身采集时刻的映射结果。锁定、失锁、设备时钟代次或机载时钟跳变可能重建时间轴，应结合来源、同步代次及共享模型版本判断。
 
-未接 PPS/RMC 时，板端日期可能仍为 2000 年，但默认 ROS Header 应接近机载电脑当前系统时间，`selected_time_source=0`；设备仍可报告 BOARD_CLOCK、`absolute_time_valid=false`。同步有效后来源为1，Header 改用板端同步采集时间。若未同步时 Header 仍是旧板端日期，检查是否加载了仍写 `device_or_board` 的旧独立 YAML。
+未接 PPS/RMC 时，板端日期可能仍为2000年，但校准就绪后默认 ROS Header 应接近机载系统日期，`selected_time_source=3`，设备仍可报告 BOARD_CLOCK、`absolute_time_valid=false`。同步有效后来源为1。若仍发布旧板端日期或来源0，检查是否传入了旧的独立 YAML；若启动后暂时没有数据，检查共享模型的 ready 和 calibration_span_ns。
 
 `--once` 收到一条后退出，`--field header` 避免输出大型像素数组；如一直等待，按 Ctrl+C 后排查第 8 节。参数见 [Humble echo 实现](https://github.com/ros2/ros2cli/blob/humble/ros2topic/ros2topic/verb/echo.py)。
 
@@ -141,7 +141,7 @@ PY
 
 低带宽档应看到 cam0～cam3 均为 **640×544、nv12**。字节数按各平面步长计算，不能总是假设没有行填充；若 Y/UV 步长均为 640，每张应为 **522240 字节**。四帧 Header 时间戳应与组 Header 一致，原始每路采集时间另存于 `raw_timestamp_ns` 等数组。
 
-无外部授时时，设备通常为 `sync_state=5`（BOARD_CLOCK）、`absolute_time_valid=False`，但默认 ROS 选择 `selected_time_source=0`（机载接收时间）；设备映射有效位是否已就绪不决定主机接收时间。外部 UTC 锁定对应状态 2 / 来源 1，并需检查有效位。这项检查只确认一组的结构完整；画面内容、持续性和授时精度要分别检查。
+无外部授时时，设备通常为 `sync_state=5`（BOARD_CLOCK）、`absolute_time_valid=False`，但默认 Header 选择 `selected_time_source=3`（HOST_MAPPED）。板端采集映射和共享主机映射均须就绪，不能把软映射解释为外部 UTC 锁定。外部授时有效则为来源1；结构、画面、持续性和同步精度需分别检查。
 
 ## 6. 检查诊断和丢弃计数
 
@@ -253,7 +253,7 @@ PY
 
 ### 6.2 本次 Jetson 的实际诊断结果
 
-本节保留时间策略调整前的历史吞吐实测；当前默认时间选择以第 4 节的 `auto_device_or_host` 为准。
+本节保留时间策略调整前的历史吞吐实测；当前默认时间选择以第 4 节的 `device_or_host_mapped` 为准。
 
 用户在 USB3（5000M）、四目 960×816 / 10 Hz、IMU 1000 Hz 设置下，曾用 `topic hz` 看到图像约 6～7 Hz、IMU 约 584 Hz。结束测频后，两次诊断 Header 相隔 **39.001436875 秒**，同一会话的计数为：
 

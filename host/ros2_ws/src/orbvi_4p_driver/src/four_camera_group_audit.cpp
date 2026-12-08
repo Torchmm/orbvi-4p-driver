@@ -63,6 +63,8 @@ std::int64_t signed_delta(std::uint64_t value, std::uint64_t reference) {
 std::string selected_source_name(std::uint8_t source) {
   if (source == Group::SELECTED_TIME_SOURCE_DEVICE_SYNC) return "DEVICE_SYNC";
   if (source == Group::SELECTED_TIME_SOURCE_HOST_FALLBACK) return "HOST_FALLBACK";
+  if (source == Group::SELECTED_TIME_SOURCE_BOARD_CLOCK) return "BOARD_CLOCK";
+  if (source == Group::SELECTED_TIME_SOURCE_HOST_MAPPED) return "HOST_MAPPED";
   return "UNKNOWN";
 }
 
@@ -205,7 +207,11 @@ class FourCameraGroupAudit final : public rclcpp::Node {
     last_receive_steady_ns_ = steady_now_ns;
     if (message.selected_time_source == Group::SELECTED_TIME_SOURCE_DEVICE_SYNC) {
       ++device_sync_;
-    } else {
+    } else if (message.selected_time_source == Group::SELECTED_TIME_SOURCE_HOST_MAPPED) {
+      ++host_mapped_;
+    } else if (message.selected_time_source == Group::SELECTED_TIME_SOURCE_BOARD_CLOCK) {
+      ++board_clock_;
+    } else if (message.selected_time_source == Group::SELECTED_TIME_SOURCE_HOST_FALLBACK) {
       ++host_fallback_;
     }
     const auto session = session_string(message.session_id);
@@ -345,6 +351,8 @@ class FourCameraGroupAudit final : public rclcpp::Node {
           value("last_group_sequence", last_sequence_),
           value("session_transitions", session_transitions_),
           value("host_fallback_groups", host_fallback_),
+          value("host_mapped_groups", host_mapped_),
+          value("board_clock_groups", board_clock_),
           value("device_sync_groups", device_sync_),
           value("latency_samples", latency_samples_),
           value("latency_mean_ns", latency_samples_ == 0
@@ -389,6 +397,8 @@ class FourCameraGroupAudit final : public rclcpp::Node {
              << "  \"delivery_ratio\": " << delivery_ratio << ",\n"
              << "  \"session_transitions\": " << session_transitions_ << ",\n"
              << "  \"host_fallback_groups\": " << host_fallback_ << ",\n"
+             << "  \"host_mapped_groups\": " << host_mapped_ << ",\n"
+             << "  \"board_clock_groups\": " << board_clock_ << ",\n"
              << "  \"device_sync_groups\": " << device_sync_ << ",\n"
              << "  \"timestamp_csv_rows\": " << timestamp_rows_ << ",\n"
              << "  \"sync_threshold_ns\": " << sync_threshold_ns_ << ",\n"
@@ -433,6 +443,8 @@ class FourCameraGroupAudit final : public rclcpp::Node {
   std::uint64_t sequence_reorders_ = 0;
   std::uint64_t session_transitions_ = 0;
   std::uint64_t host_fallback_ = 0;
+  std::uint64_t host_mapped_ = 0;
+  std::uint64_t board_clock_ = 0;
   std::uint64_t device_sync_ = 0;
   std::uint64_t latency_samples_ = 0;
   std::uint64_t latency_total_ns_ = 0;

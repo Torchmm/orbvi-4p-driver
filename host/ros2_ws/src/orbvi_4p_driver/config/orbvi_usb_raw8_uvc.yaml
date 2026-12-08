@@ -69,7 +69,8 @@ orbvi_4p_driver:
       reliability: best_effort
 
     time:
-      selection_policy: auto_device_or_host
+      selection_policy: device_or_host_mapped
+      host_mapping_calibration_ms: 500
       maximum_sync_age_ms: 2500
       maximum_estimated_error_ns: 5000000
       maximum_timeline_jump_ms: 100

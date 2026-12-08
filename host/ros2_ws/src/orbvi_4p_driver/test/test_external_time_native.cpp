@@ -8,6 +8,7 @@
 #endif
 #include <cassert>
 #include <iostream>
+#include <limits>
 using namespace orbvi::usb;
 using namespace orbvi::usb::ros2;
 TimeSyncMetadata locked(std::uint64_t stamp, std::uint64_t generation = 1) {
@@ -276,8 +277,93 @@ void test_selectors() {
   std::cout << "Strict timestamp selector tests passed\n";
 }
 
+
+void test_shared_host_capture_mapping() {
+  constexpr std::uint64_t board_epoch = 946684800000000000ULL;
+  constexpr std::int64_t host_epoch = 1790000000000000000LL;
+  BoardToHostTimeMapperConfig config;
+  config.calibration_samples = 3;
+  config.minimum_calibration_span_ns = 500000000;
+  BoardToHostTimeMapper mapper(config);
+  auto local = locked(board_epoch);
+  local.state = TimeSyncState::board_clock;
+  local.source = TimeSource::system_clock;
+  local.flags = kTimeSensorMappingValid;
+  local.clock_domain = TimestampClockDomain::board_monotonic_raw;
+  const auto observation = [&](std::uint64_t capture, std::uint64_t delivery_delay,
+                               TimestampClockDomain domain = TimestampClockDomain::board_monotonic_raw) {
+    auto value = local;
+    value.synchronized_timestamp_ns = board_epoch + capture;
+    value.raw_timestamp_ns = capture + 1;
+    value.clock_domain = domain;
+    assert(mapper.observe(value, 10000000000ULL + capture + delivery_delay,
+                          host_epoch + static_cast<std::int64_t>(capture + delivery_delay)));
+    return value;
+  };
+  observation(0, 60000000);
+  observation(1000000, 59000000, TimestampClockDomain::board_monotonic);
+  observation(2000000, 58000000);
+  assert(!mapper.status().ready); // Three records from one burst are not calibration.
+  auto camera = observation(600000000, 2000000);
+  assert(mapper.status().ready);
+  assert(mapper.to_host_time(camera) == host_epoch + 602000000);
+  auto imu = camera;
+  imu.clock_domain = TimestampClockDomain::board_monotonic;
+  imu.raw_timestamp_ns += 5000000;
+  imu.synchronized_timestamp_ns += 1000000;
+  assert(mapper.to_host_time(imu) == host_epoch + 603000000);
+  // A later lower-delay observation never changes already-established spacing.
+  observation(700000000, 0, TimestampClockDomain::board_monotonic);
+  assert(mapper.to_host_time(imu) == host_epoch + 603000000);
+  for (std::uint64_t i = 0; i < 1000; ++i) {
+    auto sample = imu;
+    sample.synchronized_timestamp_ns += i * 1000000;
+    assert(mapper.to_host_time(sample) == host_epoch + 603000000 + static_cast<std::int64_t>(i * 1000000));
+  }
+  auto stale = camera; stale.sync_age_ms = 2501;
+  assert(!mapper.to_host_time(stale));
+  auto invalid = camera; invalid.flags = 0; invalid.synchronized_timestamp_ns = 0;
+  assert(!mapper.to_host_time(invalid));
+  auto next = local; next.sync_generation = 2;
+  next.synchronized_timestamp_ns = board_epoch - 1000000000;
+  assert(mapper.observe(next, 12000000000ULL, host_epoch + 2000000000));
+  assert(!mapper.status().ready);
+  assert(!mapper.to_host_time(camera));
+  assert(!mapper.observe(camera, 12001000000ULL, host_epoch + 2001000000));
+  next.synchronized_timestamp_ns += 600000000;
+  assert(mapper.observe(next, 12600000000ULL, host_epoch + 2600000000));
+  next.synchronized_timestamp_ns += 1000000;
+  assert(mapper.observe(next, 12601000000ULL, host_epoch + 2601000000));
+  assert(mapper.status().ready);
+  // A host wall-clock step invalidates the shared anchor and starts warmup.
+  next.synchronized_timestamp_ns += 1000000;
+  assert(mapper.observe(next, 12602000000ULL, host_epoch + 4602000000));
+  assert(!mapper.status().ready);
+  assert(mapper.status().host_clock_jumps == 1);
+  assert(!mapper.to_host_time(next));
+  // Invalid acquisition metadata cannot calibrate the mapper or become receive-time output.
+  auto expired = local; expired.sync_age_ms = 2501;
+  assert(!mapper.observe(expired, 13000000000ULL, host_epoch + 5000000000));
+  auto excessive_error = local; excessive_error.estimated_error_ns = 5000001;
+  assert(!mapper.observe(excessive_error, 13000000000ULL, host_epoch + 5000000000));
+  auto too_large = local;
+  too_large.synchronized_timestamp_ns = std::numeric_limits<std::uint64_t>::max();
+  assert(!mapper.observe(too_large, 13000000000ULL, host_epoch + 5000000000));
+  mapper.reset();
+  assert(!mapper.status().ready && !mapper.to_host_time(imu));
+  // External UTC selection bypasses the host mapper without adding its offset.
+  TimestampSelectionConfig external_policy;
+  external_policy.require_device_sync = true;
+  external_policy.allow_board_clock = true;
+  TimestampSelector selector(external_policy);
+  const auto external = selector.select(locked(1700000000000000000ULL), host_epoch, false);
+  assert(external.valid && external.source == SelectedTimeSource::device_sync);
+  assert(external.timestamp_ns == 1700000000000000000LL);
+  std::cout << "Shared host capture-clock tests passed\n";
+}
+
 int main() {
-  try { test_selectors(); }
+  try { test_selectors(); test_shared_host_capture_mapping(); }
   catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }
   return 0;
 }

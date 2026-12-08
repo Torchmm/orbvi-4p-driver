@@ -149,6 +149,62 @@ enum class SelectedTimeSource : std::uint8_t {
   host_fallback = 0,
   device_sync = 1,
   board_clock = 2,
+  host_mapped = 3,
+};
+
+struct BoardToHostTimeMapperConfig {
+  std::size_t calibration_samples = 32;
+  std::uint64_t minimum_calibration_span_ns = 500000000;
+  std::int64_t maximum_host_clock_jump_ns = 100000000;
+  std::uint32_t maximum_sync_age_ms = 2500;
+  std::uint64_t maximum_estimated_error_ns = 5000000;
+};
+
+struct BoardToHostTimeMapperStatus {
+  bool ready = false;
+  std::uint64_t model_revision = 0;
+  std::uint64_t sync_generation = 0;
+  std::uint64_t observations = 0;
+  std::uint64_t calibration_span_ns = 0;
+  std::uint64_t resets = 0;
+  std::uint64_t host_clock_jumps = 0;
+  std::uint64_t invalid_observations = 0;
+  std::uint64_t obsolete_observations = 0;
+  std::int64_t board_to_host_offset_ns = 0;
+  std::int64_t latest_delivery_residual_ns = 0;
+  std::int64_t minimum_delivery_residual_ns = 0;
+  std::int64_t maximum_delivery_residual_ns = 0;
+  std::string error;
+};
+
+// Both streams already carry acquisition time in the common board realtime
+// epoch. Raw camera/IMU timestamp domains must never be used here. Calibrate
+// one lower-envelope offset, then freeze it for exact interval preservation.
+// A one-way observation cannot separate clock offset from fixed USB latency.
+class BoardToHostTimeMapper {
+ public:
+  explicit BoardToHostTimeMapper(BoardToHostTimeMapperConfig config = {});
+  void reset() noexcept;
+  bool observe(const TimeSyncMetadata& metadata,
+               std::uint64_t host_receive_steady_ns,
+               std::int64_t host_receive_system_ns) noexcept;
+  [[nodiscard]] std::optional<std::int64_t> to_host_time(
+      const TimeSyncMetadata& metadata) const noexcept;
+  [[nodiscard]] BoardToHostTimeMapperStatus status() const;
+
+ private:
+  bool eligible(const TimeSyncMetadata& metadata) const noexcept;
+  void begin_epoch(const TimeSyncMetadata& metadata) noexcept;
+  mutable std::mutex mutex_;
+  BoardToHostTimeMapperConfig config_;
+  BoardToHostTimeMapperStatus state_;
+  std::array<std::uint8_t, 16> session_id_{};
+  bool have_epoch_ = false;
+  bool have_observation_ = false;
+  std::uint64_t first_receive_steady_ns_ = 0;
+  std::uint64_t last_receive_steady_ns_ = 0;
+  std::int64_t last_system_minus_steady_ns_ = 0;
+  std::int64_t minimum_candidate_offset_ns_ = 0;
 };
 
 struct TimestampSelectionConfig {
