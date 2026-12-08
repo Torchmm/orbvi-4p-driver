@@ -10,6 +10,7 @@
 
   <depend>diagnostic_msgs</depend>
   <depend>libusb-1.0</depend>
+  <depend>libopencv-dev</depend>
   <depend>orbvi_usb_msgs</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>

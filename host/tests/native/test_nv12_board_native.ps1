@@ -35,7 +35,7 @@ cl /nologo /std:c++17 /EHsc /utf-8 /Gy /I"$compat" /Ihost/tests/native_compat /I
 if errorlevel 1 exit /b 1
 "$build/test-main-options.exe"
 if errorlevel 1 exit /b 1
-cl /nologo /std:c++17 /EHsc /utf-8 /Ihost/ros2_ws/src/orbvi_image_proc/include host/ros2_ws/src/orbvi_image_proc/test/test_nv12_view_portable.cpp /Fobuild-native-nv12/board-stubs/ /Fe"$build/test-view.exe"
+cl /nologo /std:c++17 /EHsc /utf-8 /Ihost/ros2_ws/src/orbvi_4p_driver/include host/ros2_ws/src/orbvi_4p_driver/test/test_nv12_view_portable.cpp /Fobuild-native-nv12/board-stubs/ /Fe"$build/test-view.exe"
 if errorlevel 1 exit /b 1
 "$build/test-view.exe"
 if errorlevel 1 exit /b 1

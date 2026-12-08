@@ -14,6 +14,7 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
+pkg_check_modules(OPENCV REQUIRED IMPORTED_TARGET opencv4)
 find_package(Threads REQUIRED)
 
 get_filename_component(ORBVI_USB_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
@@ -131,11 +132,29 @@ ament_target_dependencies(orbvi_four_camera_group_intra_benchmark
 target_compile_options(orbvi_four_camera_group_intra_benchmark PRIVATE
   -Wall -Wextra -Wpedantic)
 
+add_library(orbvi_bayer_conversion src/bayer_conversion.cpp)
+target_include_directories(orbvi_bayer_conversion PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(orbvi_bayer_conversion PUBLIC PkgConfig::OPENCV)
+target_compile_options(orbvi_bayer_conversion PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(orbvi_bayer_converter src/bayer_converter_node.cpp)
+target_link_libraries(orbvi_bayer_converter orbvi_bayer_conversion)
+ament_target_dependencies(orbvi_bayer_converter rclcpp sensor_msgs)
+target_compile_options(orbvi_bayer_converter PRIVATE -Wall -Wextra -Wpedantic)
+
+add_executable(orbvi_nv12_receiver src/nv12_receiver_node.cpp)
+target_include_directories(orbvi_nv12_receiver PRIVATE include)
+target_link_libraries(orbvi_nv12_receiver PkgConfig::OPENCV)
+ament_target_dependencies(orbvi_nv12_receiver rclcpp sensor_msgs orbvi_usb_msgs)
+
 install(TARGETS orbvi_4p_driver_core orbvi_4p_driver_component orbvi_4p_driver_node
   orbvi_4p_driver_image_benchmark orbvi_ros_timestamp_recorder
   orbvi_four_camera_group_audit
   orbvi_four_camera_group_test_publisher
   orbvi_four_camera_group_intra_benchmark
+  orbvi_bayer_conversion orbvi_bayer_converter orbvi_nv12_receiver
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
@@ -161,6 +180,23 @@ if(BUILD_TESTING)
 
   find_package(ament_cmake_gtest REQUIRED)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_executable(test_nv12_view_portable test/test_nv12_view_portable.cpp)
+  target_include_directories(test_nv12_view_portable PRIVATE include)
+  add_test(NAME test_nv12_view_portable COMMAND test_nv12_view_portable)
+
+  ament_add_gtest(test_nv12_conversion test/test_nv12_conversion.cpp)
+  if(TARGET test_nv12_conversion)
+    target_include_directories(test_nv12_conversion PRIVATE include)
+    target_link_libraries(test_nv12_conversion PkgConfig::OPENCV)
+    ament_target_dependencies(test_nv12_conversion orbvi_usb_msgs)
+  endif()
+
+  ament_add_gtest(test_bayer_conversion test/test_bayer_conversion.cpp)
+  if(TARGET test_bayer_conversion)
+    target_link_libraries(test_bayer_conversion orbvi_bayer_conversion)
+    target_compile_options(test_bayer_conversion PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+
   ament_add_gtest(test_orbvi_4p_driver_core test/test_core.cpp)
   if(TARGET test_orbvi_4p_driver_core)
     target_link_libraries(test_orbvi_4p_driver_core orbvi_4p_driver_core)
@@ -248,5 +284,5 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_include_directories(include)
-ament_export_libraries(orbvi_4p_driver_core)
+ament_export_libraries(orbvi_4p_driver_core orbvi_bayer_conversion)
 ament_package()

@@ -8,7 +8,7 @@ from launch_ros.substitutions import FindPackageShare
 
 def generate_launch_description():
     default_config = PathJoinSubstitution(
-        [FindPackageShare("orbvi_image_proc"), "config", "orbvi_image_proc.yaml"]
+        [FindPackageShare("orbvi_4p_driver"), "config", "orbvi_bayer.yaml"]
     )
     config = LaunchConfiguration("config")
     publish_mono = LaunchConfiguration("publish_mono")
@@ -21,7 +21,7 @@ def generate_launch_description():
             DeclareLaunchArgument("publish_color", default_value="true"),
             DeclareLaunchArgument("lazy", default_value="true"),
             Node(
-                package="orbvi_image_proc",
+                package="orbvi_4p_driver",
                 executable="orbvi_bayer_converter",
                 name="orbvi_bayer_converter",
                 output="screen",

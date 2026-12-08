@@ -47,9 +47,15 @@ RGB conversion cost must be measured on the actual onboard computer.
 
 Separate image publishers are not created when `cameras.publish_individual`
 is false. Optional preview conversion can be enabled with
-`ros2 launch orbvi_image_proc orbvi_nv12.launch.py publish_derived_images:=true`;
+`ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py publish_derived_images:=true`;
 it provides mono8/bgr8 topics
 without CameraInfo. The legacy FourCameraGroup message also has no CameraInfo.
+
+The image helpers and preview tools belong to this driver package. Include
+`orbvi_4p_driver/nv12_view.hpp` for an owned, read-only Y plane view, or run
+`ros2 run orbvi_4p_driver orbvi_nv12_receiver` alongside an existing receiver
+to preview without opening USB again. Legacy Bayer input can use
+`ros2 launch orbvi_4p_driver orbvi_bayer.launch.py` explicitly.
 
 CameraInfo removal and per-frame headers change the ROS2 message schema.
 Rebuild orbvi_usb_msgs, the bridge and all downstream subscribers together.

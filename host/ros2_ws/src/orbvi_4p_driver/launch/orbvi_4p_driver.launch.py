@@ -1,5 +1,6 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -20,6 +21,11 @@ def generate_launch_description():
                 "config",
                 default_value=default_config,
                 description="ORBVI USB ROS bridge parameter YAML",
+            ),
+            DeclareLaunchArgument(
+                "publish_derived_images",
+                default_value="false",
+                description="Enable optional mono/color preview topics",
             ),
             DeclareLaunchArgument(
                 "four_camera_group_enabled",
@@ -53,6 +59,19 @@ def generate_launch_description():
                         ),
                     },
                 ],
+            ),
+            Node(
+                package="orbvi_4p_driver",
+                executable="orbvi_nv12_receiver",
+                condition=IfCondition(LaunchConfiguration("publish_derived_images")),
+                name="orbvi_nv12_receiver",
+                output="screen",
+                parameters=[{
+                    "input_topic": "/orbvi/image_group",
+                    "qos_depth": 2,
+                    "publish_mono": True,
+                    "publish_color": True,
+                }],
             ),
         ]
     )

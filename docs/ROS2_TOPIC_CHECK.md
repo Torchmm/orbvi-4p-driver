@@ -353,7 +353,7 @@ PY
 节点已在运行时，另开已加载相同 ROS 环境的终端，**只启动转换节点**：
 
 ```bash
-ros2 run orbvi_image_proc orbvi_nv12_receiver
+ros2 run orbvi_4p_driver orbvi_nv12_receiver
 ```
 
 它订阅已有 `/orbvi/image_group`，不占用 USB，不改变板端参数，也不旋转图像。有订阅者时才从 Y 生成 mono8 或将 NV12 转为 bgr8，调试话题为 `/orbvi/cam0/image_color` 至 `/orbvi/cam3/image_color`，以及对应的 `image_mono`。

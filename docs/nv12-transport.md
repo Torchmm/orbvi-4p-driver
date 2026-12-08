@@ -88,7 +88,7 @@ UV_offset = stride_y × height
 
 ### 灰度
 
-Y 本身就是 mono8 亮度平面。下游可包含 `orbvi_image_proc/nv12_view.hpp`，使用 `checked_y_view(group, camera)` 获取只读视图。视图持有原消息的 shared_ptr，不复制像素；异步算法必须保留视图，不能只保留裸指针。
+Y 本身就是 mono8 亮度平面。下游可包含 `orbvi_4p_driver/nv12_view.hpp`，使用 `checked_y_view(group, camera)` 获取只读视图。视图持有原消息的 shared_ptr，不复制像素；异步算法必须保留视图，不能只保留裸指针。
 
 这是接收消息到算法之间的像素视图复用，不代表 USB、ROS 序列化与 DDS 整条链路零复制。
 
@@ -108,7 +108,7 @@ cv::cvtColorTwoPlane(y, uv, rgb, cv::COLOR_YUV2RGB_NV12);
 ## 可选预览
 
 ```bash
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py publish_derived_images:=true
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py publish_derived_images:=true
 ```
 
 这会额外启动预览节点，在对应话题有订阅者时生成 `/orbvi/camN/image_mono`（mono8）和 `/orbvi/camN/image_color`（bgr8），N 为 0～3；不生成 CameraInfo。正式算法通常直接消费图像组，只转换需要的平面或相机。

@@ -1,4 +1,4 @@
-#include "orbvi_image_proc/nv12_view.hpp"
+#include "orbvi_4p_driver/nv12_view.hpp"
 #include <array>
 #include <cassert>
 #include <cstdint>

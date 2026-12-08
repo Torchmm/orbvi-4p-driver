@@ -1,6 +1,0 @@
-orbvi_nv12_receiver:
-  ros__parameters:
-    input_topic: /orbvi/image_group
-    qos_depth: 2
-    publish_mono: true
-    publish_color: true

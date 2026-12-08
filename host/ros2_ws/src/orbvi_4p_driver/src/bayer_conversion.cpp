@@ -1,4 +1,4 @@
-#include "orbvi_image_proc/bayer_conversion.hpp"
+#include "orbvi_4p_driver/bayer_conversion.hpp"
 
 #include <opencv2/imgproc.hpp>
 

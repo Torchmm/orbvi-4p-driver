@@ -166,14 +166,14 @@ case "$ros_mode:$ros_ready" in
       set -u
       colcon --log-base "$build_root/ros/log-build" build \
         --base-paths "$root/host/ros2_ws/src" \
-        --packages-select orbvi_usb_msgs orbvi_4p_driver orbvi_image_proc \
+        --packages-select orbvi_usb_msgs orbvi_4p_driver \
         --build-base "$build_root/ros/build" \
         --install-base "$build_root/ros/install" \
         --cmake-args -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
           -DCMAKE_CXX_FLAGS=-Werror
       colcon --log-base "$build_root/ros/log-test" test \
         --base-paths "$root/host/ros2_ws/src" \
-        --packages-select orbvi_usb_msgs orbvi_4p_driver orbvi_image_proc \
+        --packages-select orbvi_usb_msgs orbvi_4p_driver \
         --build-base "$build_root/ros/build" \
         --install-base "$build_root/ros/install" \
         --return-code-on-test-failure \

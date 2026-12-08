@@ -8,6 +8,8 @@
 
 主驱动 ROS 包、节点名为 `orbvi_4p_driver`，可执行程序为 `orbvi_4p_driver_node`；仓库目录保持 `orbvi-4p-driver`。默认入口为 `ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py`。消息包 `orbvi_usb_msgs` 和 `/orbvi/` 业务话题名称保持不变。升级改名前的安装时，先按恢复步骤备份旧 build/install/log 再重编；自定义 YAML 顶层节点键需改为 `orbvi_4p_driver:`，并更新运行脚本或 systemd 中的启动命令。
 
+图像平面视图、NV12 预览和兼容 Bayer 转换也包含在同一驱动包内，ROS2 源码工作区只保留驱动包和消息包。默认不启动图像转换节点；需要预览时使用 `ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py publish_derived_images:=true`。
+
 ## 编译
 
 命令在机载电脑的 Ubuntu Bash 终端执行。按实际系统安装对应 ROS2：[Ubuntu 22.04 / Humble](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)、[Ubuntu 24.04 / Jazzy](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html)。已经成功运行的安装无需为检查话题重新编译。

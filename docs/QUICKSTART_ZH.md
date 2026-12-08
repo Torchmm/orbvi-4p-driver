@@ -72,7 +72,7 @@ command -v ros2
 colcon --help
 ```
 
-ros-base 足够运行接收程序，不要求安装桌面/RViz。主机接收路径依赖 libusb，图像处理包依赖 OpenCV。显示图像的界面工具可以之后另装。
+ros-base 足够运行接收程序，不要求安装桌面/RViz。驱动包依赖 libusb 和 OpenCV，并包含按需图像转换工具。显示图像的界面工具可以之后另装。
 
 ## 3. 放置源码和安装包依赖
 
@@ -109,7 +109,6 @@ source /opt/ros/jazzy/setup.bash
 bash ./host/build_ros.sh --test --cmake-args -DCMAKE_BUILD_TYPE=Release && source "$repo_dir/host/ros2_ws/install/setup.bash"
 ros2 pkg prefix orbvi_usb_msgs
 ros2 pkg prefix orbvi_4p_driver
-ros2 pkg prefix orbvi_image_proc
 ros2 interface show orbvi_usb_msgs/msg/ImageGroup
 ```
 
@@ -247,13 +246,13 @@ ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py \
 接收节点已经运行时，推荐另开相同 ROS 环境终端，只运行订阅现有图像组的转换节点：
 
 ```bash
-ros2 run orbvi_image_proc orbvi_nv12_receiver
+ros2 run orbvi_4p_driver orbvi_nv12_receiver
 ```
 
 无需重启采集，不要再启动第二份 USB 接收器。或者先退出原 launch，重新启动时显式启用转换：
 
 ```bash
-ros2 launch orbvi_image_proc orbvi_nv12.launch.py publish_derived_images:=true
+ros2 launch orbvi_4p_driver orbvi_4p_driver.launch.py publish_derived_images:=true
 ```
 
 重新 launch 时继续传入原来的 `config:=...`，特别是 USB2 配置，避免恢复默认 USB3 要求。预览节点有对应订阅者时才发布 `/orbvi/camN/image_mono` 和 `/orbvi/camN/image_color`，N=0～3，分别为 mono8 和 bgr8；仍无 CameraInfo。显示工具订阅使用 Best Effort，具体操作见 [画面预览](ROS2_TOPIC_CHECK.md#7-可选查看四目画面)。正式算法可直接从组中读取四张 Y 图或转换 RGB/BGR，不必开启预览。NV12 无视频解码步骤，目标机颜色转换耗时仍需实测，详见 [NV12 与消息说明](nv12-transport.md)。
